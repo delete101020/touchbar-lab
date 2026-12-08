@@ -1,4 +1,5 @@
 import AppKit
+import BarConfig
 import ClaudeStatusCore
 import ClipboardCore
 import TouchBarKit
@@ -39,12 +40,13 @@ final class ClipboardSegment: NSObject, BarSegment {
     }
 
     func attach(to host: SegmentHost) { self.host = host }
+    func configure(_ config: ConfigSection) { clipboard.apply(ClipboardSettings.read(config)) }
     func start() { clipboard.start() }
     func stop() { clipboard.stop() }
 
     var hotKeys: [SegmentHotKey] {
-        [SegmentHotKey(keyCode: ClipboardController.hotKeyCode, modifiers: ClipboardController.hotKeyModifiers,
-                       description: ClipboardController.hotKeyDescription) { [weak self] in
+        guard let spec = clipboard.settings.hotKey else { return [] }
+        return [SegmentHotKey(spec) { [weak self] in
             guard let self else { return }
             self.host?.toggleMode(self, via: "hotkey")
         }]
@@ -280,7 +282,7 @@ final class ClipboardSegment: NSObject, BarSegment {
 
     func menuItems() -> [NSMenuItem] {
         var items: [NSMenuItem] = []
-        items.append(ClosureMenuItem(title: "Clipboard History  (\(ClipboardController.hotKeyDescription))",
+        items.append(ClosureMenuItem(title: "Clipboard History\(clipboard.settings.hotKey.map { "  (\($0.description))" } ?? "")",
                                      enabled: host?.canPresent ?? false) { [weak self] in
             guard let self else { return }
             self.host?.toggleMode(self, via: "menu")

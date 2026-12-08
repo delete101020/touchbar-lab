@@ -181,12 +181,10 @@ final class MicMonitor {
 /// The focus-sounds segment: intent, timer, meeting/Claude reactions → gain.
 @MainActor
 final class FocusController {
-    /// Global hotkey: Control-Option-Command-N ("noise"). Change here.
-    static let hotKeyCode = UInt32(kVK_ANSI_N)
-    static let hotKeyModifiers = UInt32(controlKey | optionKey | cmdKey)
-    static let hotKeyDescription = "⌃⌥⌘N"
-
     let silent: Bool
+    /// From the config file (`segments.focus`); defaults until `apply` is called.
+    private(set) var settings = FocusSettings()
+    private var micStarted = false
     private let store: FocusPrefsStore
     private(set) var prefs: FocusPrefs
     /// Only explicit user actions set this to true. Never persisted (no autoplay).
@@ -218,13 +216,34 @@ final class FocusController {
         log("focus: ready (stopped; sound=\(prefs.sound.rawValue) volume=\(String(format: "%.2f", prefs.volume))\(silent ? "; SILENT debug mode" : ""))")
     }
 
+    /// Config changed: applies at once (a running duck / cue picks up the new ratio).
+    func apply(_ s: FocusSettings) {
+        guard s != settings else { return }
+        settings = s
+        meeting.resumeDelay = s.meetingResumeDelay
+        log("focus: settings duck=\(s.duckRatio) dip=\(s.dipRatio) meetingResume=\(s.meetingResumeDelay)s timers=\(s.timerPresets)")
+        update()
+        onStateChange?()
+    }
+
     func start() {
+        // Safe to call again after shutdown() (the segment re-enabled by config):
+        // the Core Audio listeners are added once.
+        guard !micStarted else { return }
+        micStarted = true
         mic.onChange = { [weak self] in self?.micChanged() }
         mic.start()
     }
 
+    /// Quit, or the segment was disabled: silence and forget the session (never resumes on its own).
     func shutdown() {
+        if userPlaying { event("stop via shutdown") }
+        userPlaying = false
+        timer.cancel()
+        dip.cancel()
+        state = .stopped
         tickTimer?.invalidate()
+        tickTimer = nil
         audio.stopEngine()
     }
 
@@ -338,7 +357,8 @@ final class FocusController {
         let out = FocusPolicy.decide(FocusInputs(userPlaying: userPlaying, volume: prefs.volume,
                                                  inMeeting: meeting.inMeeting(now: now),
                                                  permissionPending: permissionPending,
-                                                 dipping: dip.isDipping(now: now), stopFadeSeconds: stopFade),
+                                                 dipping: dip.isDipping(now: now), stopFadeSeconds: stopFade,
+                                                 duckRatio: settings.duckRatio, dipRatio: settings.dipRatio),
                                      previous: state)
         audio.setTarget(out.targetGain, fade: out.fadeSeconds)
         if out.targetGain > 0 { audio.ensureRunning() }

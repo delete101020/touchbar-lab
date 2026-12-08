@@ -49,9 +49,14 @@ let package = Package(
                 ]),
             ]
         ),
+        // User config: a JSON file read through typed, clamping accessors (Foundation only).
+        .target(
+            name: "BarConfig",
+            path: "Packages/TouchBarKit/Sources/BarConfig"
+        ),
         .target(
             name: "TouchBarKit",
-            dependencies: ["TouchBarPrivate"],
+            dependencies: ["TouchBarPrivate", "BarConfig"],
             path: "Packages/TouchBarKit/Sources/TouchBarKit"
         ),
 
@@ -60,23 +65,26 @@ let package = Package(
         // Pure logic shared by the app, the hook CLI and the tests (no AppKit).
         .target(
             name: "ClaudeStatusCore",
+            dependencies: ["BarConfig"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatusCore"
         ),
         // Clipboard-history segment logic: history/de-dup/eviction, pins, classification,
         // sensitive-type filtering, previews (Foundation only, no AppKit).
         .target(
             name: "ClipboardCore",
+            dependencies: ["BarConfig"],
             path: "Apps/ClaudeStatus/Sources/ClipboardCore"
         ),
         // Focus-sounds segment logic: noise generators, gain ramp/mixer, timer, the
         // (user intent, meeting, Claude) -> gain policy, prefs (Foundation only).
         .target(
             name: "FocusCore",
+            dependencies: ["BarConfig"],
             path: "Apps/ClaudeStatus/Sources/FocusCore"
         ),
         .executableTarget(
             name: "ClaudeStatus",
-            dependencies: ["ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit"],
+            dependencies: ["BarConfig", "ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatus"
         ),
         .executableTarget(
@@ -92,22 +100,29 @@ let package = Package(
             linkerSettings: cltTestingLinkerSettings
         ),
         .testTarget(
+            name: "BarConfigTests",
+            dependencies: ["BarConfig"],
+            path: "Packages/TouchBarKit/Tests/BarConfigTests",
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
+        ),
+        .testTarget(
             name: "ClaudeStatusCoreTests",
-            dependencies: ["ClaudeStatusCore"],
+            dependencies: ["ClaudeStatusCore", "BarConfig"],
             path: "Apps/ClaudeStatus/Tests/ClaudeStatusCoreTests",
             swiftSettings: cltTestingSwiftSettings,
             linkerSettings: cltTestingLinkerSettings
         ),
         .testTarget(
             name: "ClipboardCoreTests",
-            dependencies: ["ClipboardCore"],
+            dependencies: ["ClipboardCore", "BarConfig"],
             path: "Apps/ClaudeStatus/Tests/ClipboardCoreTests",
             swiftSettings: cltTestingSwiftSettings,
             linkerSettings: cltTestingLinkerSettings
         ),
         .testTarget(
             name: "FocusCoreTests",
-            dependencies: ["FocusCore"],
+            dependencies: ["FocusCore", "BarConfig"],
             path: "Apps/ClaudeStatus/Tests/FocusCoreTests",
             swiftSettings: cltTestingSwiftSettings,
             linkerSettings: cltTestingLinkerSettings

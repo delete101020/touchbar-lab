@@ -1,0 +1,72 @@
+#!/bin/bash
+# remove-signing: undo setup-signing. Deletes the "ClaudeStatus Local Signing" certificate,
+# its private key and any user trust setting for it from your login keychain.
+#
+#   remove-signing [--dry-run] [--reset-accessibility] [--name NAME]
+#
+#   --dry-run               print what would be deleted; change nothing
+#   --reset-accessibility   also clear ClaudeStatus's Accessibility entry
+#                           (tccutil reset Accessibility dev.touchbarlab.ClaudeStatus);
+#                           the old grant names the deleted certificate, so it is stale anyway
+#   --name                  certificate common name (default: "ClaudeStatus Local Signing")
+#
+# Afterwards bundle-app signs ad-hoc again (Accessibility then resets on every rebuild).
+set -euo pipefail
+
+NAME="ClaudeStatus Local Signing"
+BUNDLE_ID="dev.touchbarlab.ClaudeStatus"
+DRY=0
+RESET_AX=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --reset-accessibility) RESET_AX=1 ;;
+    --name) NAME="$2"; shift ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+# Shell-quoted, so a printed command can be pasted as is ("<...>" marks placeholders).
+show() {
+  local out="    \$" a
+  for a in "$@"; do
+    if [[ "$a" =~ [[:space:]\"\'\$\;\&\|] ]]; then out+=" '${a//\'/\'\\\'\'}'"; else out+=" $a"; fi
+  done
+  printf '%s\n' "$out"
+}
+run()  { show "$@"; [[ $DRY == 1 ]] || "$@"; }
+
+[[ $DRY == 1 ]] && echo "DRY RUN: only the read-only lookup runs."
+
+echo
+echo "[1] Look up \"$NAME\" (read-only)"
+show security find-identity -p codesigning "$KEYCHAIN"
+HASHES="$(security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null \
+  | awk -v n="\"$NAME\"" 'index($0, n) { print $2 }' | sort -u)"
+
+if [[ -z "$HASHES" ]]; then
+  echo "    not found: no identity to delete"
+else
+  echo
+  echo "[1b] Delete each matching identity (certificate + private key + user trust setting)"
+  echo "    macOS may ask for your login password (keychain change) and, if --trust was used,"
+  echo "    again to change Certificate Trust Settings."
+  for h in $HASHES; do
+    run security delete-identity -Z "$h" -t "$KEYCHAIN"
+  done
+fi
+
+if [[ $RESET_AX == 1 ]]; then
+  echo
+  echo "[2] Clear ClaudeStatus's Accessibility entry (it is re-requested from the menu)"
+  run tccutil reset Accessibility "$BUNDLE_ID"
+else
+  echo
+  echo "[2] Accessibility entry left alone (pass --reset-accessibility to clear it)"
+fi
+
+echo
+if [[ $DRY == 1 ]]; then echo "Dry run complete."; else echo "Done. bundle-app will sign ad-hoc from now on."; fi

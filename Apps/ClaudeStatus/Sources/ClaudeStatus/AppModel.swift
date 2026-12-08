@@ -180,6 +180,14 @@ final class AppModel {
 
     // MARK: Maintenance
 
+    /// Session expiry from the config file.
+    func applySessionExpiry(idle: TimeInterval, hard: TimeInterval) {
+        guard store.idleExpiry != idle || store.hardExpiry != hard else { return }
+        store.idleExpiry = idle
+        store.hardExpiry = hard
+        log("sessions: expiry idle=\(Int(idle / 60)) min, hard=\(Int(hard / 60)) min")
+    }
+
     func prune() {
         let result = store.prune(isAlive: { pid in kill(pid, 0) == 0 || errno == EPERM })
         for id in result.permissions {

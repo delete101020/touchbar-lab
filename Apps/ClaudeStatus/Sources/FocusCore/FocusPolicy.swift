@@ -39,11 +39,16 @@ public struct FocusInputs: Equatable, Sendable {
     public var dipping: Bool
     /// Fade used when the user (or the timer) stopped playback.
     public var stopFadeSeconds: Double
+    /// Level while ducked / during the cue (× the user's level; config may change them).
+    public var duckRatio: Float
+    public var dipRatio: Float
 
     public init(userPlaying: Bool, volume: Double, inMeeting: Bool = false, permissionPending: Bool = false,
-                dipping: Bool = false, stopFadeSeconds: Double = FocusTuning.fadeOutSeconds) {
+                dipping: Bool = false, stopFadeSeconds: Double = FocusTuning.fadeOutSeconds,
+                duckRatio: Float = FocusTuning.duckRatio, dipRatio: Float = FocusTuning.dipRatio) {
         self.userPlaying = userPlaying; self.volume = volume; self.inMeeting = inMeeting
         self.permissionPending = permissionPending; self.dipping = dipping; self.stopFadeSeconds = stopFadeSeconds
+        self.duckRatio = duckRatio; self.dipRatio = dipRatio
     }
 }
 
@@ -67,10 +72,10 @@ public enum FocusPolicy {
         if !i.userPlaying { return FocusOutput(state: .stopped, targetGain: 0, fadeSeconds: i.stopFadeSeconds) }
         if i.inMeeting { return FocusOutput(state: .pausedForMeeting, targetGain: 0, fadeSeconds: FocusTuning.meetingFadeSeconds) }
         if i.permissionPending {
-            return FocusOutput(state: .ducked, targetGain: full * FocusTuning.duckRatio, fadeSeconds: FocusTuning.duckFadeSeconds)
+            return FocusOutput(state: .ducked, targetGain: full * min(1, max(0, i.duckRatio)), fadeSeconds: FocusTuning.duckFadeSeconds)
         }
         if i.dipping {
-            return FocusOutput(state: .dipping, targetGain: full * FocusTuning.dipRatio, fadeSeconds: FocusTuning.dipDownSeconds)
+            return FocusOutput(state: .dipping, targetGain: full * min(1, max(0, i.dipRatio)), fadeSeconds: FocusTuning.dipDownSeconds)
         }
         let fade: Double
         switch previous {
@@ -138,6 +143,7 @@ public struct MeetingDetector: Equatable, Sendable {
 
 /// Session timer. Counts wall-clock time, including while paused for a meeting.
 public struct FocusTimer: Equatable, Sendable {
+    /// Default timer choices (config: `segments.focus.timerPresetsMinutes`).
     public static let choices = [25, 50, 90]
     public private(set) var duration: TimeInterval?
     public private(set) var startedAt: Date?

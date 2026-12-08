@@ -21,4 +21,16 @@ public enum Paths {
     public static var logPath: String {
         (supportDir as NSString).appendingPathComponent("claude-status.log")
     }
+
+    /// The user's config file. `--debug` runs use their own file, so tests never read
+    /// (or create) the real one.
+    public static func configPath(debug: Bool) -> String {
+        (supportDir as NSString).appendingPathComponent(debug ? "config-debug.json" : "config.json")
+    }
+
+    /// Where scripts/login-agent installs its LaunchAgent (read here only to report it).
+    public static let launchAgentLabel = "dev.touchbarlab.ClaudeStatus"
+    public static var launchAgentPath: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+    }
 }

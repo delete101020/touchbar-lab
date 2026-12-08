@@ -1,0 +1,170 @@
+#!/bin/bash
+# setup-signing: create a self-signed code-signing identity, once, so every build of
+# ClaudeStatus.app carries the same designated requirement and macOS keeps its privacy
+# grants (Accessibility for "paste on tap") across rebuilds. bundle-app uses it when present.
+#
+#   setup-signing [--dry-run] [--trust] [--name NAME]
+#
+#   --dry-run   print every step and command; change nothing (only a read-only lookup runs)
+#   --trust     also mark the certificate as trusted for code signing in YOUR user trust
+#               settings (macOS asks for your login password). Not needed for the grant to
+#               persist (see docs/daily-use.md); only use it if the probe below fails.
+#   --name      certificate common name (default: "ClaudeStatus Local Signing")
+#
+# What it does (each step is printed before it runs):
+#   1. checks whether the identity already exists (then stops: nothing to do)
+#   2. writes a small OpenSSL config to a private temp dir (mode 700)
+#   3. generates a 2048-bit RSA key and a self-signed certificate, valid 10 years,
+#      key usage digitalSignature, extended key usage codeSigning, not a CA
+#   4. packs key + certificate into a PKCS#12 file with a random one-time password
+#   5. imports it into your login keychain, letting /usr/bin/codesign use the key
+#   6. (--trust only) adds a user trust setting "trust for code signing"
+#   7. signs a scratch copy of /usr/bin/true with it to prove codesign can use it,
+#      and prints the designated requirement it produces
+#   8. deletes the temp dir (the private key then lives only in your keychain)
+#
+# Undo with scripts/remove-signing.
+set -euo pipefail
+
+NAME="ClaudeStatus Local Signing"
+DRY=0
+TRUST=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --trust) TRUST=1 ;;
+    --name) NAME="$2"; shift ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+OPENSSL=/usr/bin/openssl   # LibreSSL: its PKCS#12 defaults are the ones `security import` reads
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n[%s] %s\n' "$1" "$2"; }
+# Shell-quoted, so a printed command can be pasted as is ("<...>" marks placeholders).
+show() {
+  local out="    \$" a
+  for a in "$@"; do
+    if [[ "$a" =~ [[:space:]\"\'\$\;\&\|] ]]; then out+=" '${a//\'/\'\\\'\'}'"; else out+=" $a"; fi
+  done
+  printf '%s\n' "$out"
+}
+# run CMD...: print it, then run it unless --dry-run.
+run()  { show "$@"; [[ $DRY == 1 ]] || "$@"; }
+
+identity_hash() {
+  # Read-only. Without -v, untrusted identities are listed too.
+  security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null \
+    | awk -v n="\"$NAME\"" 'index($0, n) { print $2; exit }'
+}
+
+[[ $DRY == 1 ]] && say "DRY RUN: nothing below is executed except the read-only lookup in step 1."
+
+step 1 "Look for an existing \"$NAME\" identity (read-only)"
+show security find-identity -p codesigning "$KEYCHAIN"
+EXISTING="$(identity_hash || true)"
+if [[ -n "$EXISTING" ]]; then
+  say "    found: $EXISTING \"$NAME\""
+  say ""
+  say "Already set up; nothing to do. Next: Apps/ClaudeStatus/scripts/bundle-app"
+  exit 0
+fi
+say "    not found: it will be created"
+
+if [[ $DRY == 1 ]]; then
+  WORK="<private temp dir>"
+else
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/claude-status-signing.XXXXXX")"
+  chmod 700 "$WORK"
+  trap 'rm -rf "$WORK"' EXIT
+fi
+CFG="$WORK/openssl.cnf"
+KEY="$WORK/key.pem"
+CRT="$WORK/cert.pem"
+P12="$WORK/identity.p12"
+
+step 2 "Write the certificate request config to $CFG"
+CONFIG="[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $NAME
+[ext]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+subjectKeyIdentifier = hash"
+printf '%s\n' "$CONFIG" | sed 's/^/      /'
+[[ $DRY == 1 ]] || printf '%s\n' "$CONFIG" > "$CFG"
+
+step 3 "Generate the key and the self-signed certificate (no prompt)"
+run "$OPENSSL" req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes -config "$CFG" -keyout "$KEY" -out "$CRT"
+
+step 4 "Pack them as PKCS#12 with a random one-time password (read from the environment)"
+if [[ $DRY == 1 ]]; then
+  show "P12PASS=<random>" "$OPENSSL" pkcs12 -export -inkey "$KEY" -in "$CRT" -name "$NAME" -out "$P12" -passout env:P12PASS
+else
+  P12PASS="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32)"
+  export P12PASS
+  run "$OPENSSL" pkcs12 -export -inkey "$KEY" -in "$CRT" -name "$NAME" -out "$P12" -passout env:P12PASS
+fi
+
+step 5 "Import into your login keychain; allow /usr/bin/codesign to use the key"
+say "    (security import takes the one-time password with -P; it protects only the temp file, deleted in step 8)"
+if [[ $DRY == 1 ]]; then
+  show security import "$P12" -k "$KEYCHAIN" -f pkcs12 -P "<random>" -T /usr/bin/codesign
+else
+  show security import "$P12" -k "$KEYCHAIN" -f pkcs12 -P "<random>" -T /usr/bin/codesign
+  security import "$P12" -k "$KEYCHAIN" -f pkcs12 -P "$P12PASS" -T /usr/bin/codesign
+  unset P12PASS
+fi
+say "    macOS may ask for your login password if the login keychain is locked."
+
+if [[ $TRUST == 1 ]]; then
+  step 6 "Trust the certificate for code signing (your user trust settings only)"
+  say "    macOS shows: \"You are making changes to your Certificate Trust Settings\" -> enter your login password."
+  run security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$CRT"
+else
+  step 6 "Skip trust settings (not needed for a stable designated requirement; use --trust only if step 7 fails)"
+fi
+
+step 7 "Prove codesign can use it: sign a scratch copy of /usr/bin/true"
+say "    If macOS shows: codesign wants to sign using key \"$NAME\" in your keychain,"
+say "    enter your login password and click Always Allow (once)."
+if [[ $DRY == 1 ]]; then
+  show cp /usr/bin/true "$WORK/probe"
+  show codesign --force --sign "<identity hash>" --timestamp=none "$WORK/probe"
+  show codesign -d -r- "$WORK/probe"
+else
+  HASH="$(identity_hash || true)"
+  if [[ -z "$HASH" ]]; then
+    say "ERROR: the identity is not listed after import (security find-identity -p codesigning)." >&2
+    exit 1
+  fi
+  cp /usr/bin/true "$WORK/probe"
+  show codesign --force --sign "$HASH" --timestamp=none "$WORK/probe"
+  if ! codesign --force --sign "$HASH" --timestamp=none "$WORK/probe"; then
+    say "" >&2
+    say "codesign could not sign with \"$NAME\". The identity stays in your keychain." >&2
+    say "Try again with trust settings:  scripts/remove-signing && scripts/setup-signing --trust" >&2
+    exit 1
+  fi
+  show codesign -d -r- "$WORK/probe"
+  codesign -d -r- "$WORK/probe" 2>&1 | sed 's/^/      /'
+fi
+
+step 8 "Delete the temp dir (key, certificate, PKCS#12)"
+if [[ $DRY == 1 ]]; then show rm -rf "$WORK"; else show rm -rf "$WORK"; rm -rf "$WORK"; trap - EXIT; fi
+
+say ""
+if [[ $DRY == 1 ]]; then
+  say "Dry run complete. Run without --dry-run to do it."
+else
+  say "Done: \"$NAME\" ($(identity_hash)) is in your login keychain."
+  say "Next: Apps/ClaudeStatus/scripts/bundle-app, then grant Accessibility once more (the last time)."
+fi
