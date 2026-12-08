@@ -113,9 +113,11 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
     /// Each bar segment's slice ("clipboard", "focus", …), keyed by segment id. Encoded as
     /// top-level keys next to the fields above (so a slice reads `snapshot.clipboard`).
     public var segments: [String: JSONValue]
+    /// Setup checks (hooks, Accessibility, signing, login item, config); read-only.
+    public var setup: SetupReport?
 
     /// Keys of the fields above: segment ids may not use them.
-    public static let reservedKeys: Set<String> = ["aggregate", "sessions", "permissions", "debug"]
+    public static let reservedKeys: Set<String> = ["aggregate", "sessions", "permissions", "debug", "setup"]
 
     public init(aggregate: AggregateState, sessions: [SessionInfo], permissions: [PermissionInfo], debug: Bool,
                 segments: [String: JSONValue] = [:]) {
@@ -148,6 +150,7 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
         sessions = try c.decode([SessionInfo].self, forKey: Key("sessions"))
         permissions = try c.decode([PermissionInfo].self, forKey: Key("permissions"))
         debug = try c.decode(Bool.self, forKey: Key("debug"))
+        setup = try c.decodeIfPresent(SetupReport.self, forKey: Key("setup"))
         var segs: [String: JSONValue] = [:]
         for k in c.allKeys where !Self.reservedKeys.contains(k.stringValue) {
             segs[k.stringValue] = try c.decode(JSONValue.self, forKey: k)
@@ -161,6 +164,7 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
         try c.encode(sessions, forKey: Key("sessions"))
         try c.encode(permissions, forKey: Key("permissions"))
         try c.encode(debug, forKey: Key("debug"))
+        try c.encodeIfPresent(setup, forKey: Key("setup"))
         for (k, v) in segments where !Self.reservedKeys.contains(k) {
             try c.encode(v, forKey: Key(k))
         }

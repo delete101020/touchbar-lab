@@ -1,3 +1,4 @@
+import BarConfig
 import Foundation
 import Testing
 @testable import ClipboardCore
@@ -107,5 +108,33 @@ private func img(_ byte: UInt8, size: Int = 10) -> ClipContent {
         // Corrupt file -> empty, no crash.
         try Data("garbage".utf8).write(to: URL(fileURLWithPath: store.path))
         #expect(store.load() == [])
+    }
+}
+
+@Suite struct ClipboardSettingsTests {
+    @Test func defaults() {
+        let d = ConfigDocument.empty()
+        let s = ClipboardSettings.read(d.root)
+        #expect(s == ClipboardSettings())
+        #expect(s.hotKey?.description == "⌃⌥⌘V")
+        #expect(s.historySize == 25 && s.pollInterval == 0.5)
+    }
+
+    @Test func clampedAndHotKeyOff() {
+        let d = ConfigDocument.parse(#"{"hotkey": "none", "historySize": 0, "pollIntervalSeconds": 0.01}"#)
+        let s = ClipboardSettings.read(d.root)
+        #expect(s.hotKey == nil)
+        #expect(s.historySize == 1 && s.pollInterval == 0.1)
+        #expect(d.issues.count == 2)
+    }
+
+    @Test func shrinkingTheHistoryDropsTheOldest() {
+        var h = ClipHistory(capacity: 5)
+        for i in 0..<5 { h.record(.text("t\(i)", kind: .text)) }
+        h.setCapacity(2)
+        #expect(h.recent.count == 2)
+        #expect(h.capacity == 2)
+        h.setCapacity(0)
+        #expect(h.capacity == 1)
     }
 }

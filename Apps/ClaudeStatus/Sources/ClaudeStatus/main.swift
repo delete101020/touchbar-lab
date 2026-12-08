@@ -15,8 +15,12 @@
 // The bar is a TouchBarKit `BarHost`: the sessions segment is home, the permission request
 // pre-empts everything (PermissionPresenter, not a segment), and the other segments come
 // from Segments/SegmentRegistry.swift.
+//
+// Config: ~/Library/Application Support/ClaudeStatus/config.json (config-debug.json under
+// --debug), see docs/daily-use.md. Created with the defaults on first run.
 
 import AppKit
+import BarConfig
 import ClaudeStatusCore
 import TouchBarKit
 
@@ -31,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var host: BarHost!
     var permission: PermissionPresenter!
     var menuBar: MenuBarController!
+    var config: ConfigManager!
+    var settings = AppSettings()
     var pruneTimer: Timer?
 
     init(debug: Bool, segments: [BarSegment]) {
@@ -54,12 +60,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         permission = PermissionPresenter(model: model)
         host.preemptor = permission
         for seg in segments { host.register(seg) }
-        menuBar = MenuBarController(model: model, host: host)
+        config = ConfigManager(path: Paths.configPath(debug: model.debug))
+        config.apply = { [weak self] doc in self?.applyConfig(doc) }
+        config.onReload = { [weak self] in self?.menuBar?.refresh() }
+        menuBar = MenuBarController(model: model, host: host, config: config)
 
         model.onTurnFinished = { [weak self] in self?.claudeAware.forEach { $0.claudeTurnFinished() } }
         model.addSegmentSnapshots = { [weak self] snap in
             guard let self else { return }
             for (id, value) in self.host.snapshots() { snap.setSegment(id, value) }
+            snap.setup = SystemFacts.setupReport(config: self.config)
         }
         model.onDebugSegment = { [weak self] msg, conn in self?.handleDebugSegment(msg, conn) }
         model.onChange = { [weak self] in
@@ -94,15 +104,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Only after we own the socket (a refused second instance must not touch the bar).
         host.install()
+        // Config before the segments start, so a disabled one never starts.
+        config.start()
         host.startSegments()
+        log("setup: signing=\(SystemFacts.signing.kind.rawValue)\(SystemFacts.signing.authority.map { " (\($0))" } ?? "") bundle=\(SystemFacts.isBundle) accessibility=\(SystemFacts.accessibilityTrusted)")
+    }
 
-        pruneTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in
-            MainActor.assumeIsolated { model.prune() }
+    /// Applies a (re)loaded config: the app's own settings, then each segment's slice via the host.
+    private func applyConfig(_ doc: ConfigDocument) {
+        let s = AppSettings.read(doc.root)
+        permission.armDelay = s.armDelay
+        if s.armDelay != settings.armDelay { log("permission: arm delay \(s.armDelay) s") }
+        model.applySessionExpiry(idle: s.idleExpiry, hard: s.hardExpiry)
+        if pruneTimer == nil || s.pruneInterval != settings.pruneInterval {
+            pruneTimer?.invalidate()
+            let model = self.model
+            pruneTimer = Timer.scheduledTimer(withTimeInterval: s.pruneInterval, repeats: true) { _ in
+                MainActor.assumeIsolated { model.prune() }
+            }
         }
+        settings = s
+        host.applyConfig(doc.root.section("segments"))
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         log("ClaudeStatus quitting")
+        config?.stop()
         model.dismissAll()   // waiting hooks get EOF -> no output -> terminal prompt
         server?.stop()
         host?.stopSegments()

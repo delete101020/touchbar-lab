@@ -1,4 +1,5 @@
 import AppKit
+import BarConfig
 import Testing
 @testable import TouchBarKit
 
@@ -62,10 +63,21 @@ private final class FakeSegment: BarSegment {
     var began = 0, ended = 0
     var received: [SegmentCommand] = []
     var throwing: Error?
+    var started = 0, stopped = 0
+    var hotKey: HotKeySpec?
+    var configuredWith: [String] = []
     weak var host: SegmentHost?
 
     init(_ id: String) { self.id = id }
     func attach(to host: SegmentHost) { self.host = host }
+    func configure(_ config: ConfigSection) {
+        let letter = id.prefix(1).uppercased()
+        hotKey = config.hotKey("hotkey", default: try! HotKeySpec.parse("ctrl+alt+cmd+\(letter)").get())
+        configuredWith.append(config.path)
+    }
+    func start() { started += 1 }
+    func stop() { stopped += 1 }
+    var hotKeys: [SegmentHotKey] { hotKey.map { [SegmentHotKey($0) {}] } ?? [] }
     func makeLauncher() -> NSView? { Marker("launcher-\(id)") }
     func makeModeView(flash: String?) -> NSView? {
         lastFlash = flash
@@ -116,8 +128,11 @@ private struct Rig {
     let b = FakeSegment("beta")
     var logs: [String] { logBox.lines }
     private let logBox = LogBox()
+    let keys = KeyBox()
 
     final class LogBox { var lines: [String] = [] }
+    /// Fake hot key registrar: what is currently registered, and every unregister.
+    final class KeyBox { var live: [String] = []; var unregistered: [String] = [] }
 
     init() {
         let clock = self.clock, box = logBox
@@ -127,6 +142,10 @@ private struct Rig {
                                            closeBox: true, report: "test"),
                        reservedIds: ["sessions", "debug"],
                        scheduler: { delay, block in clock.pending.append((delay, block)) },
+                       hotKeys: { [keys] hk in
+                           keys.live.append(hk.description)
+                           return (noErr, { keys.live.removeAll { $0 == hk.description }; keys.unregistered.append(hk.description) })
+                       },
                        log: { box.lines.append($0) })
         host.preemptor = permission
         host.register(a)
@@ -371,5 +390,82 @@ private struct Rig {
         let snaps = r.host.snapshots()
         #expect(snaps.map(\.id) == ["alpha", "beta"])
         #expect((snaps[1].value as? [String: Bool]) == ["modeShown": true])
+    }
+
+    // MARK: Config
+
+    private func config(_ json: String) -> ConfigDocument { ConfigDocument.parse(json) }
+
+    @Test func everySegmentGetsItsOwnSliceById() {
+        let r = Rig()
+        let d = config(#"{"segments": {"alpha": {"hotkey": "cmd+shift+F5"}, "ghost": {"enabled": false}}}"#)
+        r.host.applyConfig(d.root.section("segments"))
+        #expect(r.a.configuredWith == ["segments.alpha"])
+        #expect(r.b.configuredWith == ["segments.beta"])
+        #expect(r.a.hotKey?.description == "⇧⌘F5")
+        // An id nothing registered stays unread, so it is reported.
+        #expect(d.unknownKeys() == ["segments.ghost"])
+    }
+
+    @Test func disabledSegmentIsHiddenEverywhere() {
+        let r = Rig()
+        r.b.strip = "B"
+        r.host.applyConfig(config(#"{"beta": {"enabled": false}}"#).root)
+        r.host.startSegments()
+        #expect(r.b.started == 0)
+        #expect(r.a.started == 1)
+        r.host.show(auto: false)
+        #expect(r.onBar == "launcher-alpha,home")
+        #expect(r.strip.titles.last == "H3")
+        #expect(r.host.snapshots().map(\.id) == ["alpha"])
+        #expect(r.keys.live == ["⌃⌥⌘A"])
+        #expect(failure(r.host.routeDebug(segment: "beta", SegmentCommand(name: "show"))) == .failed("segment 'beta' is disabled by config"))
+        r.host.enterMode(r.b, via: "test")
+        #expect(r.host.activeModeId == nil)
+        #expect(r.onBar == "launcher-alpha,home")
+    }
+
+    @Test func disablingAtRuntimeLeavesTheModeAndStops() {
+        let r = Rig()
+        r.host.applyConfig(config("{}").root)
+        r.host.startSegments()
+        r.host.enterMode(r.b, via: "test")
+        #expect(r.onBar == "mode-beta")
+        r.host.applyConfig(config(#"{"beta": {"enabled": false}}"#).root)
+        #expect(r.host.activeModeId == nil)
+        #expect(r.b.ended == 1)
+        #expect(r.b.stopped == 1)
+        #expect(r.keys.live == ["⌃⌥⌘A"])
+        #expect(r.keys.unregistered.contains("⌃⌥⌘B"))
+        // Re-enabled: started again, launcher and hot key back, no restart needed.
+        r.host.applyConfig(config(#"{"beta": {"enabled": true}}"#).root)
+        #expect(r.b.started == 2)
+        r.host.show(auto: false)
+        #expect(r.onBar == "launcher-alpha,launcher-beta,home")
+        #expect(r.keys.live == ["⌃⌥⌘A", "⌃⌥⌘B"])
+    }
+
+    @Test func hotKeyChangeTakesEffectOnReload() {
+        let r = Rig()
+        r.host.applyConfig(config("{}").root)
+        r.host.startSegments()
+        #expect(r.host.registeredHotKeys == ["alpha:⌃⌥⌘A", "beta:⌃⌥⌘B"])
+        r.host.applyConfig(config(#"{"alpha": {"hotkey": "ctrl+alt+F2"}, "beta": {"hotkey": "none"}}"#).root)
+        #expect(r.host.registeredHotKeys == ["alpha:⌃⌥F2"])
+        #expect(r.keys.live == ["⌃⌥F2"])
+        // Same config again: nothing re-registered.
+        let before = r.keys.unregistered.count
+        r.host.applyConfig(config(#"{"alpha": {"hotkey": "ctrl+alt+F2"}, "beta": {"hotkey": "none"}}"#).root)
+        #expect(r.keys.unregistered.count == before)
+    }
+
+    @Test func stopSegmentsOnlyStopsStartedOnes() {
+        let r = Rig()
+        r.host.applyConfig(config(#"{"alpha": {"enabled": false}}"#).root)
+        r.host.startSegments()
+        r.host.stopSegments()
+        #expect(r.a.stopped == 0)
+        #expect(r.b.stopped == 1)
+        #expect(r.keys.live.isEmpty)
     }
 }

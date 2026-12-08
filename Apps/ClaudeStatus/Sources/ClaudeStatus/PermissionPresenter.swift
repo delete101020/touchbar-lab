@@ -9,8 +9,13 @@ import TouchBarKit
 /// and every answer path are the code that used to live in TouchBarController, unchanged.
 @MainActor
 final class PermissionPresenter: NSObject, BarPreemptor {
-    /// Delay before Allow/Deny accept taps after (re)appearing.
-    static let armDelay: TimeInterval = 0.4
+    /// Delay before Allow/Deny accept taps after (re)appearing. Config may raise it; the
+    /// setter clamps, so nothing can bring it below `AppSettings.armDelayFloor` (0.4 s).
+    var armDelay: TimeInterval {
+        get { _armDelay }
+        set { _armDelay = AppSettings.effectiveArmDelay(newValue) }
+    }
+    private var _armDelay = AppSettings.armDelayFloor
 
     private let model: AppModel
     /// Id of the permission currently on screen (re-arm buttons when it changes).
@@ -41,8 +46,8 @@ final class PermissionPresenter: NSObject, BarPreemptor {
         item.view = permissionView(req, queued: queued)
         shownPermissionId = req.id
         shownQueued = queued
-        allowButton?.arm(after: Self.armDelay)
-        denyButton?.arm(after: Self.armDelay)
+        allowButton?.arm(after: armDelay)
+        denyButton?.arm(after: armDelay)
     }
 
     func didYield() {

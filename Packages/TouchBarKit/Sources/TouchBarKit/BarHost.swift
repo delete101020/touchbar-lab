@@ -1,4 +1,5 @@
 import AppKit
+import BarConfig
 
 /// Presents an `NSTouchBar` system-wide. `SystemBarPresenter` is the real one; tests inject a fake.
 @MainActor
@@ -31,6 +32,10 @@ public protocol StripPresenting: AnyObject {
 }
 
 extension ControlStripItem: StripPresenting {}
+
+/// Registers a global hot key; returns the OSStatus and, on success, how to unregister it.
+/// `BarHost.systemHotKeys` is the real one (Carbon); tests inject a fake.
+public typealias HotKeyRegistrar = @MainActor (SegmentHotKey) -> (status: OSStatus, unregister: (@MainActor () -> Void)?)
 
 /// Hosts a system-wide bar made of segments.
 ///
@@ -76,7 +81,15 @@ public final class BarHost: NSObject, SegmentHost {
     private let logger: (String) -> Void
     private let reservedIds: Set<String>
     private var lastStripText: NSAttributedString?
-    private var registeredHotKeys: [GlobalHotKey] = []
+    private let hotKeyRegistrar: HotKeyRegistrar
+    private var hotKeyUnregisters: [@MainActor () -> Void] = []
+    /// "id:⌃⌥⌘V" per registered hot key, to skip re-registering when nothing changed.
+    public private(set) var registeredHotKeys: [String] = []
+    /// Segments the config turned off: no launcher, strip sign, menu, hot keys, debug or mode.
+    public private(set) var disabledIds: Set<String> = []
+    /// Segments whose `start()` ran (and `stop()` didn't since).
+    private var startedIds: Set<String> = []
+    private var segmentsStarted = false
 
     /// - Parameters:
     ///   - reservedIds: ids segments may not use (e.g. keys of the host's own status snapshot).
@@ -89,6 +102,7 @@ public final class BarHost: NSObject, SegmentHost {
                 availability: SystemTouchBar.Availability = SystemTouchBar.availability,
                 reservedIds: Set<String> = [],
                 scheduler: @escaping @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = BarHost.mainQueueScheduler,
+                hotKeys: @escaping HotKeyRegistrar = BarHost.systemHotKeys,
                 log: @escaping (String) -> Void) {
         self.stripIdentifier = stripIdentifier
         self.mainItem = NSCustomTouchBarItem(identifier: mainIdentifier)
@@ -97,6 +111,7 @@ public final class BarHost: NSObject, SegmentHost {
         self.availability = availability
         self.reservedIds = reservedIds
         self.scheduler = scheduler
+        self.hotKeyRegistrar = hotKeys
         self.logger = log
         super.init()
         bar.templateItems = [mainItem]
@@ -110,6 +125,13 @@ public final class BarHost: NSObject, SegmentHost {
 
     public static func mainQueueScheduler(_ delay: TimeInterval, _ block: @escaping @MainActor () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { block() } }
+    }
+
+    public static func systemHotKeys(_ hk: SegmentHotKey) -> (status: OSStatus, unregister: (@MainActor () -> Void)?) {
+        let g = GlobalHotKey(action: hk.action)
+        let st = g.register(keyCode: hk.keyCode, modifiers: hk.modifiers)
+        guard st == noErr else { g.unregister(); return (st, nil) }
+        return (st, { g.unregister() })
     }
 
     // MARK: Registration and lifecycle
@@ -131,6 +153,50 @@ public final class BarHost: NSObject, SegmentHost {
 
     public func segment(id: String) -> BarSegment? { segments.first { $0.id == id } }
 
+    public func isEnabled(_ segment: BarSegment) -> Bool { !disabledIds.contains(segment.id) }
+
+    /// Registered segments the config has not turned off (the home segment always is on).
+    public var enabledSegments: [BarSegment] { segments.filter(isEnabled) }
+
+    // MARK: Config
+
+    /// Applies the `segments` section of the config: for every registered segment (not the
+    /// home one) reads `<id>.enabled`, hands `<id>` to `configure`, then — if the segments
+    /// are running — stops newly disabled ones (leaving their mode first), starts newly
+    /// enabled ones, and re-registers hot keys if any changed. Call before `startSegments()`
+    /// and again on every reload. Keys for ids that are not registered stay unread, so the
+    /// caller's unknown-key pass reports them.
+    public func applyConfig(_ section: ConfigSection) {
+        var newlyDisabled: [BarSegment] = []
+        var newlyEnabled: [BarSegment] = []
+        for seg in segments where seg !== home {
+            let sub = section.section(seg.id)
+            let on = sub.bool("enabled", default: true)
+            seg.configure(sub)
+            if on && disabledIds.contains(seg.id) {
+                disabledIds.remove(seg.id)
+                newlyEnabled.append(seg)
+            } else if !on && !disabledIds.contains(seg.id) {
+                disabledIds.insert(seg.id)
+                newlyDisabled.append(seg)
+            }
+        }
+        for seg in newlyDisabled {
+            log("\(seg.id): disabled by config")
+            if activeModeId == seg.id { exitMode(seg, via: "config") }
+            if startedIds.remove(seg.id) != nil { seg.stop() }
+        }
+        for seg in newlyEnabled {
+            log("\(seg.id): enabled by config")
+            if segmentsStarted && !startedIds.contains(seg.id) {
+                seg.start()
+                startedIds.insert(seg.id)
+            }
+        }
+        if segmentsStarted { registerHotKeys(force: false) }
+        refreshContent()
+    }
+
     public func install() {
         log("touchbar: private API availability:\n\(availability.report)")
         if !availability.isFullyAvailable {
@@ -145,27 +211,45 @@ public final class BarHost: NSObject, SegmentHost {
         refresh()
     }
 
-    /// Starts every segment in registration order, registering its hot keys after it.
+    /// Starts every enabled segment in registration order, then registers their hot keys.
     public func startSegments() {
-        for seg in segments {
+        segmentsStarted = true
+        for seg in enabledSegments where !startedIds.contains(seg.id) {
             seg.start()
-            for hk in seg.hotKeys {
-                let g = GlobalHotKey(action: hk.action)
-                let st = g.register(keyCode: hk.keyCode, modifiers: hk.modifiers)
-                if st == noErr {
-                    registeredHotKeys.append(g)
-                    log("\(seg.id): global hotkey \(hk.description) registered\(hk.note.map { " (\($0))" } ?? "")")
-                } else {
-                    log("\(seg.id): global hotkey \(hk.description) NOT registered (OSStatus \(st); already taken?)")
-                }
-            }
+            startedIds.insert(seg.id)
         }
+        registerHotKeys(force: true)
     }
 
     public func stopSegments() {
-        for seg in segments { seg.stop() }
-        for g in registeredHotKeys { g.unregister() }
+        for seg in segments where startedIds.contains(seg.id) { seg.stop() }
+        startedIds = []
+        segmentsStarted = false
+        unregisterHotKeys()
+    }
+
+    private func unregisterHotKeys() {
+        for u in hotKeyUnregisters { u() }
+        hotKeyUnregisters = []
         registeredHotKeys = []
+    }
+
+    /// (Re-)registers the hot keys of enabled segments; skipped when the set is unchanged.
+    private func registerHotKeys(force: Bool) {
+        let wanted = enabledSegments.flatMap { seg in seg.hotKeys.map { (seg, $0) } }
+        let keys = wanted.map { "\($0.0.id):\($0.1.description)" }
+        if !force && keys == registeredHotKeys { return }
+        unregisterHotKeys()
+        for (seg, hk) in wanted {
+            let r = hotKeyRegistrar(hk)
+            if r.status == noErr, let u = r.unregister {
+                hotKeyUnregisters.append(u)
+                registeredHotKeys.append("\(seg.id):\(hk.description)")
+                log("\(seg.id): global hotkey \(hk.description) registered\(hk.note.map { " (\($0))" } ?? "")")
+            } else {
+                log("\(seg.id): global hotkey \(hk.description) NOT registered (OSStatus \(r.status); already taken?)")
+            }
+        }
     }
 
     public func uninstall() {
@@ -252,7 +336,7 @@ public final class BarHost: NSObject, SegmentHost {
     // MARK: Strip
 
     private func updateStrip() {
-        let extras = segments.compactMap { $0.stripIndicator() }
+        let extras = enabledSegments.compactMap { $0.stripIndicator() }
         let s = NSMutableAttributedString(attributedString: home.homeStripIndicator(compact: !extras.isEmpty))
         for e in extras { s.append(e) }
         // Avoid redundant updates (called on every tick of a segment).
@@ -287,7 +371,7 @@ public final class BarHost: NSObject, SegmentHost {
         let row = NSStackView()
         row.orientation = .horizontal
         row.spacing = 6
-        for seg in segments {
+        for seg in enabledSegments {
             if let l = seg.makeLauncher() { row.addArrangedSubview(l) }
         }
         row.addArrangedSubview(home.makeHomeContent())
@@ -304,6 +388,10 @@ public final class BarHost: NSObject, SegmentHost {
     public func enterMode(_ segment: BarSegment, via source: String) {
         guard segment.hasMode, self.segment(id: segment.id) === segment else {
             log("touchbar: \(segment.id) has no mode (or is not registered); ignored")
+            return
+        }
+        guard isEnabled(segment) else {
+            log("touchbar: \(segment.id) is disabled by config; mode not entered")
             return
         }
         if activeModeId != segment.id {
@@ -380,6 +468,10 @@ public final class BarHost: NSObject, SegmentHost {
             log("debug-segment: unknown segment '\(id)'; ignored")
             return .failure(.unknownSegment(id))
         }
+        guard isEnabled(seg) else {
+            log("debug-segment: segment '\(id)' is disabled by config; ignored")
+            return .failure(.failed("segment '\(id)' is disabled by config"))
+        }
         if seg.hasMode && (command.name == "show" || command.name == "hide") {
             if command.name == "show" { enterMode(seg, via: "debug-\(id)") } else { exitMode(seg, via: "debug-\(id)") }
             return .success(())
@@ -398,11 +490,11 @@ public final class BarHost: NSObject, SegmentHost {
 
     /// Each segment's status slice, by id (segments without one are omitted).
     public func snapshots() -> [(id: String, value: any Encodable)] {
-        segments.compactMap { seg in seg.snapshot(modeShown: isModeActive(seg)).map { (seg.id, $0) } }
+        enabledSegments.compactMap { seg in seg.snapshot(modeShown: isModeActive(seg)).map { (seg.id, $0) } }
     }
 
     /// Each segment's non-empty menu section, in registration order.
     public func menuSections() -> [[NSMenuItem]] {
-        segments.map { $0.menuItems() }.filter { !$0.isEmpty }
+        enabledSegments.map { $0.menuItems() }.filter { !$0.isEmpty }
     }
 }

@@ -8,12 +8,8 @@ import ClipboardCore
 /// "paste on tap". PRIVACY: never log clipboard contents — kind and length only.
 @MainActor
 final class ClipboardController {
-    /// Default global hotkey: Control-Option-Command-V. Change here.
-    static let hotKeyCode = UInt32(kVK_ANSI_V)
-    static let hotKeyModifiers = UInt32(controlKey | optionKey | cmdKey)
-    static let hotKeyDescription = "⌃⌥⌘V"
-
-    static let pollInterval: TimeInterval = 0.5
+    /// From the config file (`segments.clipboard`); defaults until `apply` is called.
+    private(set) var settings = ClipboardSettings()
     static let thumbnailSize = NSSize(width: 44, height: 26)   // points; rendered at 2x
 
     let pasteboard: NSPasteboard
@@ -42,16 +38,42 @@ final class ClipboardController {
         log("clipboard: watching \(isPrivate ? "PRIVATE debug pasteboard \(pasteboard.name.rawValue)" : "general pasteboard"); \(history.pins.count) pin(s) loaded from \(pinStore.path)")
     }
 
+    /// Config changed: resizes the history and restarts the poll timer if its interval changed.
+    func apply(_ s: ClipboardSettings) {
+        guard s != settings else { return }
+        let old = settings
+        settings = s
+        if s.historySize != old.historySize {
+            history.setCapacity(s.historySize)
+            offerCache = offerCache.filter { id, _ in history.entry(id: id) != nil }
+            onChange?()
+        }
+        if s.pollInterval != old.pollInterval, timer != nil { startTimer() }
+        log("clipboard: settings history=\(s.historySize) poll=\(s.pollInterval)s")
+    }
+
     func start() {
-        // Content present at launch is not captured (history starts empty).
-        let t = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+        // Content present at launch (or when re-enabled by config) is not captured.
+        lastChangeCount = pasteboard.changeCount
+        startTimer()
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: settings.pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
-    func stop() { timer?.invalidate(); timer = nil }
+    /// Quit, or the segment was disabled: stop watching and drop the in-memory history
+    /// (pins stay on disk).
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if !history.recent.isEmpty { clearHistory() }
+    }
 
     var accessibilityTrusted: Bool { AXIsProcessTrusted() }
     /// Keystroke synthesis is never allowed while watching a private debug pasteboard.

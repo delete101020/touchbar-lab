@@ -18,7 +18,7 @@ Claude Code hook ──stdin JSON──▶ claude-status-hook ──Unix socket 
 * **Control Strip item**: shows aggregate state for all profiles: `○` no sessions, grey `●` idle, blue `●` working, orange `▲` needs attention, plus a count. Tap it to open the expanded bar.
 * **Expanded bar**: one pill per session showing the profile (coloured bar and label), project folder, state and context tokens (read from the session's transcript). Close it with the system ✕.
 * **Permission prompt**: appears automatically, covering the Control Strip. It shows the profile badge, project, tool, a truncated summary, `+N` if more requests are queued, and **Terminal** (hand the prompt back to Claude Code), **Deny** and **Allow**. Deny and Allow stay disabled for 400 ms after a request appears.
-* **Menu bar item**: state glyph and counts, the session list, Show/Hide panel, Open Log, Quit.
+* **Menu bar item**: state glyph and counts, the session list, Show/Hide panel, each segment's section, a read-only **Setup** section (hooks, Accessibility, signing, launch at login, config), Launch at Login, Reload Config, Open Log, Quit.
 * **Multiple profiles**: one app instance serves every config dir (`~/.claude`, `~/.claude-work`, …). Sessions are keyed by (config dir, session_id).
 
 ### Build, test, run
@@ -33,7 +33,24 @@ open ~/Applications/ClaudeStatus.app
 
 Note: with only the Command Line Tools installed, a plain `swift test` builds and then silently runs **0** swift-testing tests. Use `scripts/test`, which adds the missing framework search paths.
 
-Runtime files: `~/Library/Application Support/ClaudeStatus/` (`claude-status.sock`, mode 0600 in a 0700 dir, and `claude-status.log`).
+Runtime files: `~/Library/Application Support/ClaudeStatus/` (`claude-status.sock`, mode 0600 in a 0700 dir, `claude-status.log`, and `config.json`, see [docs/daily-use.md](docs/daily-use.md)).
+
+### Setting up for daily use
+
+One-time steps, in this order. Each script has `--dry-run`; nothing is applied for you.
+Details, the config reference and what macOS shows at each step: [docs/daily-use.md](docs/daily-use.md).
+
+1. **Stable signing** (keeps the Accessibility grant across rebuilds):
+   `Apps/ClaudeStatus/scripts/setup-signing --dry-run`, then `setup-signing`.
+   If macOS asks whether codesign may use the key, enter your login password and click Always Allow.
+2. **Build the app**: `Apps/ClaudeStatus/scripts/bundle-app`. It must say `Signing with "ClaudeStatus Local Signing"`.
+3. **Start it**: quit any other ClaudeStatus, then `open ~/Applications/ClaudeStatus.app`.
+4. **Hooks**: `Apps/ClaudeStatus/scripts/install-hooks --all --dry-run`, then `install-hooks --all` (see below). Start new Claude Code sessions.
+5. **Accessibility** (paste on tap): menu bar → *Enable Paste on Tap (Accessibility)…*, then switch ClaudeStatus on in System Settings › Privacy & Security › Accessibility.
+6. **Launch at login**: menu bar → *Launch at Login* (fallback: `Apps/ClaudeStatus/scripts/login-agent install --dry-run`, then without).
+7. **Check**: the menu's Setup section should read "Setup: all set"; any line that doesn't says what to run or click.
+
+Optional: edit `~/Library/Application Support/ClaudeStatus/config.json` (segments on/off, hot keys, history size, focus ducking and timers, session expiry); saving it reloads. Undo signing with `scripts/remove-signing`.
 
 ### Install the hooks (per profile; nothing is installed automatically)
 
@@ -75,7 +92,7 @@ A second segment of the same app: a multi-slot clipboard history on the Touch Ba
 
 * **Open it**: the clipboard button at the left of the sessions bar, the global hotkey
   **⌃⌥⌘V** (Carbon `RegisterEventHotKey`, no permission needed; change
-  `ClipboardController.hotKeyCode/hotKeyModifiers`), or the menu bar item *Clipboard History*.
+  `segments.clipboard.hotkey` in the config file), or the menu bar item *Clipboard History*.
   It uses the wide placement (covers the Control Strip). `‹` goes back; *Clear* empties the
   history (pins are kept).
 * **Capture**: the pasteboard's `changeCount` is polled every 0.5 s. The last 25 entries
@@ -153,8 +170,8 @@ A third segment: generated background noise with its own volume and a focus time
 
 * **Open it**: the waveform button on the sessions bar (next to the clipboard button), or the
   menu bar section *Focus Sounds*. Focus mode has back, play/stop, White / Pink / Brown,
-  a volume slider, a timer (Off / 25 / 50 / 90 min) and a draining bar with the time left.
-  **⌃⌥⌘N** toggles playback from anywhere (change `FocusController.hotKeyCode/hotKeyModifiers`).
+  a volume slider, a timer (Off / 25 / 50 / 90 min by default, `timerPresetsMinutes` in the config file) and a draining bar with the time left.
+  **⌃⌥⌘N** toggles playback from anywhere (change `segments.focus.hotkey` in the config file).
 * **Sound** is generated in-process (AVAudioEngine source node, output only); there are no
   audio files. Start, stop and switch fade, so there are no clicks. The volume is the
   player's own (gain = volume²) and **never changes the system volume**. Volume and the last

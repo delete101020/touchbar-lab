@@ -117,6 +117,12 @@ public struct ClipHistory: Sendable {
         return .added
     }
 
+    /// Changes the size of the recent list, dropping the oldest entries if it shrank.
+    public mutating func setCapacity(_ n: Int) {
+        capacity = max(1, n)
+        evict()
+    }
+
     private mutating func evict() {
         // Image cap first (oldest images go), then overall capacity.
         var images = 0

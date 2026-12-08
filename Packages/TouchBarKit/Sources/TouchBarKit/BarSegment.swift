@@ -1,4 +1,5 @@
 import AppKit
+import BarConfig
 
 /// One feature of a host app's system-wide bar (clipboard history, focus sounds, …).
 ///
@@ -22,9 +23,15 @@ public protocol BarSegment: AnyObject {
 
     /// Called once by `BarHost.register`. Keep the host `weak`.
     func attach(to host: SegmentHost)
+    /// The segment's slice of the user's config file (`segments.<id>`), read through the
+    /// section's typed accessors (which clamp and report). Called before `start()` and again
+    /// on every reload, so apply changes live. `enabled` is read by the host, not here; a
+    /// changed hot key only needs `hotKeys` to return it (the host re-registers).
+    func configure(_ config: ConfigSection)
     /// After the bar is installed (start watchers, timers…). Hot keys are registered right after.
+    /// Also called when the config re-enables a disabled segment (after a `stop()`).
     func start()
-    /// On quit.
+    /// On quit, and when the config disables the segment (it may be started again later).
     func stop()
 
     /// Button on the home bar that opens the segment (nil = none). Called whenever the
@@ -62,6 +69,7 @@ public extension BarSegment {
     var modePlacement: SystemTouchBar.Placement { .raw(1) }
     var hasMode: Bool { false }
     func attach(to host: SegmentHost) {}
+    func configure(_ config: ConfigSection) {}
     func start() {}
     func stop() {}
     func makeLauncher() -> NSView? { nil }
@@ -180,6 +188,11 @@ public struct SegmentHotKey {
         self.description = description
         self.note = note
         self.action = action
+    }
+
+    /// From a config value (`ConfigSection.hotKey`).
+    public init(_ spec: HotKeySpec, note: String? = nil, action: @escaping @MainActor () -> Void) {
+        self.init(keyCode: spec.keyCode, modifiers: spec.modifiers, description: spec.description, note: note, action: action)
     }
 }
 

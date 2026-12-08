@@ -41,6 +41,13 @@ over the whole bar, and segments cannot reach it.
 Adding a segment means adding its own folder and one registration line. See
 [Adding a segment](adding-a-segment.md).
 
+## Guides
+
+| Page | What |
+|---|---|
+| [Daily use](daily-use.md) | The one-time setup steps in order; the config file reference; stable signing (why, and what the scripts do); launch at login; the Setup status section; what is and isn't verified. |
+| [Adding a segment](adding-a-segment.md) | The segment contract, including how a segment reads its part of the config. |
+
 ## How to add an app to this catalogue
 
 1. Add a page under `docs/apps/` using the same headings as the existing ones:

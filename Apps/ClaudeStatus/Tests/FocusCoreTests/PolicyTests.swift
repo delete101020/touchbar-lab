@@ -1,3 +1,4 @@
+import BarConfig
 import Foundation
 import Testing
 @testable import FocusCore
@@ -142,5 +143,40 @@ private let t0 = Date(timeIntervalSince1970: 1_765_200_000)
     @Test func prefsNeverContainPlayingState() throws {
         let json = String(decoding: try JSONEncoder().encode(FocusPrefs()), as: UTF8.self)
         #expect(!json.contains("play"))
+    }
+}
+
+@Suite struct FocusSettingsTests {
+    @Test func defaultsMatchTheTuning() {
+        let d = ConfigDocument.empty()
+        let s = FocusSettings.read(d.root)
+        #expect(s == FocusSettings())
+        #expect(s.duckRatio == FocusTuning.duckRatio && s.dipRatio == FocusTuning.dipRatio)
+        #expect(s.timerPresets == FocusTimer.choices)
+        #expect(s.hotKey?.description == "⌃⌥⌘N")
+        #expect(d.issues.isEmpty)
+    }
+
+    @Test func ratiosNeverRaiseTheLevel() {
+        let d = ConfigDocument.parse(#"{"duckRatio": 3, "dipRatio": -1, "meetingResumeDelaySeconds": 9999}"#)
+        let s = FocusSettings.read(d.root)
+        #expect(s.duckRatio == 0.9 && s.dipRatio == 0)
+        #expect(s.meetingResumeDelay == 120)
+    }
+
+    @Test func presetsAreWholeSortedAndUnique() {
+        let s = FocusSettings.read(ConfigDocument.parse(#"{"timerPresetsMinutes": [90, 15.4, 15, 45]}"#).root)
+        #expect(s.timerPresets == [15, 45, 90])
+    }
+
+    @Test func policyUsesTheConfiguredRatios() {
+        let full = FocusPolicy.gain(forVolume: 0.8)
+        let ducked = FocusPolicy.decide(FocusInputs(userPlaying: true, volume: 0.8, permissionPending: true, duckRatio: 0.5), previous: .playing)
+        #expect(ducked.targetGain == full * 0.5)
+        let dip = FocusPolicy.decide(FocusInputs(userPlaying: true, volume: 0.8, dipping: true, dipRatio: 0.1), previous: .playing)
+        #expect(dip.targetGain == full * 0.1)
+        // Out-of-range ratios passed directly are still capped at the user's level.
+        let odd = FocusPolicy.decide(FocusInputs(userPlaying: true, volume: 0.8, permissionPending: true, duckRatio: 7), previous: .playing)
+        #expect(odd.targetGain == full)
     }
 }

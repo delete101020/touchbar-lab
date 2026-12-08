@@ -1,0 +1,97 @@
+#!/bin/bash
+# login-agent: FALLBACK way to start ClaudeStatus at login, with a per-user LaunchAgent.
+# Prefer the menu's "Launch at Login" item (SMAppService); use this only if that item does
+# not work for you. Use one or the other, not both.
+#
+#   login-agent install   [--dry-run] [--app PATH]   write the LaunchAgent plist
+#   login-agent uninstall [--dry-run]                unload it and delete the plist
+#   login-agent status                               show what is installed (read-only)
+#
+#   --app PATH   the bundle to start (default: ~/Applications/ClaudeStatus.app)
+#
+# install writes ~/Library/LaunchAgents/dev.touchbarlab.ClaudeStatus.plist; launchd reads
+# it at your next login. macOS may then show a "Background Items Added" notification, and
+# lists it in System Settings > General > Login Items & Extensions ("Allow in the
+# Background"), where you can switch it off. Nothing is started now.
+# uninstall runs `launchctl bootout` (which also quits ClaudeStatus if launchd started it)
+# and deletes the plist.
+set -euo pipefail
+
+LABEL="dev.touchbarlab.ClaudeStatus"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+APP="$HOME/Applications/ClaudeStatus.app"
+DRY=0
+CMD="${1:-}"
+[[ $# -gt 0 ]] && shift
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --app) APP="$2"; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+DOMAIN="gui/$(id -u)"
+# Shell-quoted, so a printed command can be pasted as is ("<...>" marks placeholders).
+show() {
+  local out="    \$" a
+  for a in "$@"; do
+    if [[ "$a" =~ [[:space:]\"\'\$\;\&\|] ]]; then out+=" '${a//\'/\'\\\'\'}'"; else out+=" $a"; fi
+  done
+  printf '%s\n' "$out"
+}
+run()  { show "$@"; [[ $DRY == 1 ]] || "$@"; }
+
+case "$CMD" in
+  install)
+    # Absolute path (launchd needs one).
+    if [[ -d "$(dirname "$APP")" ]]; then APP="$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"; fi
+    EXE="$APP/Contents/MacOS/ClaudeStatus"
+    if [[ ! -x "$EXE" ]]; then
+      msg="$EXE not found: run Apps/ClaudeStatus/scripts/bundle-app first"
+      if [[ $DRY == 1 ]]; then echo "WARNING: $msg" >&2; else echo "ERROR: $msg" >&2; exit 1; fi
+    fi
+    if [[ -e "$PLIST" ]]; then echo "$PLIST already exists; uninstall first to replace it."; exit 0; fi
+    CONTENT="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$EXE</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><false/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>$LABEL</string></array>
+</dict>
+</plist>"
+    [[ $DRY == 1 ]] && echo "DRY RUN: nothing is written."
+    echo "[1] Write $PLIST:"
+    printf '%s\n' "$CONTENT" | sed 's/^/      /'
+    if [[ $DRY == 0 ]]; then
+      mkdir -p "$(dirname "$PLIST")"
+      printf '%s\n' "$CONTENT" > "$PLIST"
+      chmod 644 "$PLIST"
+    fi
+    echo "[2] Check it"
+    if [[ $DRY == 1 ]]; then show plutil -lint "$PLIST"; else run plutil -lint "$PLIST"; fi
+    echo
+    echo "It takes effect at your next login (nothing is started now)."
+    ;;
+  uninstall)
+    [[ $DRY == 1 ]] && echo "DRY RUN: nothing is changed."
+    echo "[1] Unload it from launchd (quits ClaudeStatus if launchd started it; 'not found' is fine)"
+    show launchctl bootout "$DOMAIN/$LABEL"
+    [[ $DRY == 1 ]] || launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    echo "[2] Delete $PLIST"
+    if [[ -e "$PLIST" ]]; then run rm -f "$PLIST"; else echo "    (not present)"; fi
+    ;;
+  status)
+    if [[ -e "$PLIST" ]]; then echo "plist: $PLIST"; else echo "plist: not installed"; fi
+    if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then echo "launchd: loaded in $DOMAIN"; else echo "launchd: not loaded"; fi
+    ;;
+  *)
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

@@ -56,16 +56,17 @@ except `id` has a default, so a segment implements only what it offers.
 
 | Member | What it's for |
 |---|---|
-| `id` | Lowercase `[a-z0-9-]+`, unique. Debug routing key, status-snapshot key, log prefix. `aggregate`, `sessions`, `permissions`, `debug` are reserved. |
+| `id` | Lowercase `[a-z0-9-]+`, unique. Debug routing key, status-snapshot key, config key (`segments.<id>`), log prefix. `aggregate`, `sessions`, `permissions`, `debug`, `setup` are reserved. |
 | `hasMode`, `modePlacement` | Whether it has a full-bar mode, and where (default `.raw(1)`, the full 1085 pt). |
 | `attach(to:)` | Gives you the `SegmentHost`. Keep it `weak`. |
-| `start()` / `stop()` | After the bar is installed / on quit. Hot keys are registered right after `start()`. |
+| `configure(_:)` | Your slice of the config file, `segments.<id>`, as a `ConfigSection`. Called before `start()` and on every reload. See *Config* below. |
+| `start()` / `stop()` | After the bar is installed / on quit, and when the config disables (`stop`) or re-enables (`start`) your segment, so both must be repeatable. Hot keys are registered right after `start()`. |
 | `makeLauncher()` | Your button on the home bar (nil = none). Rebuilt with the home bar. |
 | `makeModeView(flash:)` | Your full-bar mode. `flash` is the host's transient message for you, if any. Returning nil sends the bar home rather than leaving it empty. |
 | `modeDidBegin()` / `modeDidEnd()` | Reset per-visit state (e.g. a sub-view that was open). |
 | `stripIndicator()` | A few characters appended to the Control Strip sign. The slot is ~55 pt; while any segment shows one, the home's session count gives way. |
 | `menuItems()` | Your section of the menu bar menu (`ClosureMenuItem`, `.label`, `.submenu` help). |
-| `hotKeys` | `SegmentHotKey`s (Carbon, no Accessibility permission). Logged as `<id>: global hotkey … registered`. |
+| `hotKeys` | `SegmentHotKey`s (Carbon, no Accessibility permission). Logged as `<id>: global hotkey … registered`. Read the key from your config (`SegmentHotKey(spec) { … }`); the host re-registers when it changes. |
 | `handleDebug(_:)` | Your debug commands. Throw `SegmentError` to report failure. `show` / `hide` are handled by the host. |
 | `snapshot(modeShown:)` | Your slice of `status` (any `Encodable`). Appears as `snapshot.<id>`. |
 
@@ -78,6 +79,37 @@ mode's view changed), `refreshStrip()` (only your sign changed; cheap, de-duplic
 Claude events: adopt `ClaudeAware` (app side) to get `claudeDidChange(ClaudeContext)`
 (permission pending, session count) before every bar refresh, and `claudeTurnFinished()`
 after a session's Stop event. The context is read-only.
+
+## Config
+
+The user's config file (`config.json`, see [daily-use.md](daily-use.md)) has one object per
+segment under `segments`, keyed by your `id`. The host reads `enabled` itself and passes
+the rest to `configure(_:)`; you never edit a shared schema or file to add settings.
+
+```swift
+func configure(_ config: ConfigSection) {         // import BarConfig
+    hotKey = config.hotKey("hotkey", default: try! HotKeySpec.parse("ctrl+alt+cmd+E").get())
+    step = config.integer("step", default: 1, in: 1...10)
+    tint = config.string("tint", default: "blue", allowed: ["blue", "green"])
+}
+var hotKeys: [SegmentHotKey] { hotKey.map { [SegmentHotKey($0) { [weak self] in … }] } ?? [] }
+```
+
+- Accessors never fail: a missing key gives the default, a wrong type gives the default
+  plus a warning, a number outside its range is clamped plus a warning. Every key you read
+  is written to the defaults file on first run, and keys nobody reads are logged as unknown.
+  Also `bool`, `number`, `numbers(…, count:)` and `section` for nested objects.
+- `configure` runs again on every reload (menu or file save). Apply changes live: a
+  changed hot key only needs `hotKeys` to return it, the host re-registers.
+- `enabled: false` (handled by the host): your mode is left, `stop()` is called, and your
+  launcher, strip sign, menu section, hot keys, debug commands and status slice disappear
+  until it is re-enabled (`start()` again). Don't keep content the user switched off
+  (the clipboard drops its in-memory history).
+- If the settings deserve unit tests, put a `struct …Settings { static func read(_:) }` in
+  your pure-logic target (as `ClipboardSettings` / `FocusSettings` do) and test it against
+  `ConfigDocument.parse(…)`.
+- Config never unlocks anything unsafe: no debug commands, no answering permission
+  requests, nothing that needs a permission the user hasn't granted.
 
 ## Walkthrough: the example segment
 
@@ -146,7 +178,7 @@ after a change that should not alter what the bar shows. To cover a new segment,
 states for it to `screenshot-scenario` (that script is shared, so it is the one optional
 edit outside your folder).
 
-Unit tests: the host's rules (precedence, return-to-previous, flash timers, debug routing)
-are covered in `Packages/TouchBarKit/Tests/TouchBarKitTests/BarHostTests.swift` with fake
+Unit tests: the host's rules (precedence, return-to-previous, flash timers, debug routing,
+config: per-segment slices, enable / disable, hot key re-registration) are covered in `Packages/TouchBarKit/Tests/TouchBarKitTests/BarHostTests.swift` with fake
 presenter, strip and clock. Put your segment's pure logic in its own library target if you
 want unit tests for it. Run everything with `Apps/ClaudeStatus/scripts/test`.

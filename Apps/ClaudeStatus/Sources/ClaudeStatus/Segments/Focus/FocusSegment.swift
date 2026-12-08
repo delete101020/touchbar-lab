@@ -1,4 +1,5 @@
 import AppKit
+import BarConfig
 import FocusCore
 import TouchBarKit
 
@@ -33,15 +34,21 @@ final class FocusSegment: NSObject, BarSegment, ClaudeAware {
     }
 
     func attach(to host: SegmentHost) { self.host = host }
+    func configure(_ config: ConfigSection) { focus.apply(FocusSettings.read(config)) }
     func start() { focus.start() }
-    func stop() { focus.shutdown() }
+    func stop() {
+        focus.shutdown()
+        host?.refreshContent()
+    }
 
     var hotKeys: [SegmentHotKey] {
-        [SegmentHotKey(keyCode: FocusController.hotKeyCode, modifiers: FocusController.hotKeyModifiers,
-                       description: FocusController.hotKeyDescription, note: "toggles playback") { [weak self] in
+        guard let spec = focus.settings.hotKey else { return [] }
+        return [SegmentHotKey(spec, note: "toggles playback") { [weak self] in
             self?.focus.toggle(via: "hotkey")
         }]
     }
+
+    private var presets: [Int] { focus.settings.timerPresets }
 
     // MARK: Claude (via the host app)
 
@@ -144,10 +151,10 @@ final class FocusSegment: NSObject, BarSegment, ClaudeAware {
         slider.onChange = { [weak self] v, final in self?.focus.setVolume(v, final: final, via: "touchbar-slider") }
         row.addArrangedSubview(slider)
 
-        let timers = NSSegmentedControl(labels: ["Off"] + FocusTimer.choices.map(String.init), trackingMode: .selectOne,
+        let timers = NSSegmentedControl(labels: ["Off"] + presets.map(String.init), trackingMode: .selectOne,
                                         target: self, action: #selector(timerChanged(_:)))
         if let m = f.timer.minutes {
-            timers.selectedSegment = FocusTimer.choices.firstIndex(where: { Double($0) == m }).map { $0 + 1 } ?? -1
+            timers.selectedSegment = presets.firstIndex(where: { Double($0) == m }).map { $0 + 1 } ?? -1
         } else {
             timers.selectedSegment = 0
         }
@@ -174,7 +181,8 @@ final class FocusSegment: NSObject, BarSegment, ClaudeAware {
     }
     @objc private func timerChanged(_ sender: NSSegmentedControl) {
         let i = sender.selectedSegment
-        focus.setTimer(minutes: i <= 0 ? nil : Double(FocusTimer.choices[i - 1]), via: "touchbar")
+        guard i <= 0 || presets.indices.contains(i - 1) else { return }
+        focus.setTimer(minutes: i <= 0 ? nil : Double(presets[i - 1]), via: "touchbar")
     }
 
     // MARK: Menu
@@ -191,8 +199,8 @@ final class FocusSegment: NSObject, BarSegment, ClaudeAware {
         if let r = f.remaining { stateText += " · \(FocusTimer.format(r)) left" }
         if f.silent { stateText += " · SILENT debug" }
         var items: [NSMenuItem] = [.label("Focus Sounds — \(stateText)")]
-        let hk = FocusController.hotKeyDescription
-        items.append(ClosureMenuItem(title: f.userPlaying ? "Stop  (\(hk))" : "Play  (\(hk))") { [weak self] in
+        let hk = f.settings.hotKey.map { "  (\($0.description))" } ?? ""
+        items.append(ClosureMenuItem(title: f.userPlaying ? "Stop\(hk)" : "Play\(hk)") { [weak self] in
             self?.focus.toggle(via: "menu")
         })
         items.append(.submenu("Sound", items: NoiseKind.allCases.map { k in
@@ -201,7 +209,7 @@ final class FocusSegment: NSObject, BarSegment, ClaudeAware {
             }
         }))
         let timerChoice: Int = f.timer.minutes.map { Int($0) } ?? 0
-        let timerItems: [NSMenuItem] = ([0] + FocusTimer.choices).map { (m: Int) -> NSMenuItem in
+        let timerItems: [NSMenuItem] = ([0] + presets).map { (m: Int) -> NSMenuItem in
             let title = m == 0 ? "None" : "\(m) minutes"
             let minutes: Double? = m == 0 ? nil : Double(m)
             return ClosureMenuItem(title: title, state: timerChoice == m ? .on : .off) { [weak self] in

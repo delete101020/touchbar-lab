@@ -4,36 +4,91 @@
 # bundle too, giving install-hooks a stable absolute path:
 #   ~/Applications/ClaudeStatus.app/Contents/MacOS/claude-status-hook
 #
-# Usage: bundle-app [--dest DIR]      (default DIR: ~/Applications)
+# Usage: bundle-app [--dest DIR] [--adhoc]      (default DIR: ~/Applications)
+#
+# Signing: if the "ClaudeStatus Local Signing" identity exists (scripts/setup-signing),
+# the bundle is signed with it, so its designated requirement stays the same across
+# rebuilds and macOS keeps the Accessibility grant. Otherwise (or with --adhoc) it is
+# signed ad-hoc, and macOS treats every rebuild as a new app.
+# CLAUDE_STATUS_SIGN_IDENTITY overrides the identity name.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 DEST="$HOME/Applications"
-[[ "${1:-}" == "--dest" ]] && DEST="$2"
+ADHOC=0
+IDENTITY_NAME="${CLAUDE_STATUS_SIGN_IDENTITY:-ClaudeStatus Local Signing}"
+BUNDLE_ID="dev.touchbarlab.ClaudeStatus"
+VERSION="0.2.0"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dest) DEST="$2"; shift ;;
+    --adhoc) ADHOC=1 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
 
 cd "$ROOT"
 swift build -c release --product ClaudeStatus
 swift build -c release --product claude-status-hook
 BIN="$(swift build -c release --show-bin-path)"
 
+# Build number: commits on this branch (monotonic as history grows); commit for reference.
+BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then COMMIT="$COMMIT-dirty"; fi
+
 APP="$DEST/ClaudeStatus.app"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN/ClaudeStatus" "$BIN/claude-status-hook" "$APP/Contents/MacOS/"
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.touchbarlab.ClaudeStatus</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>ClaudeStatus</string>
+  <key>CFBundleDisplayName</key><string>ClaudeStatus</string>
   <key>CFBundleExecutable</key><string>ClaudeStatus</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>ClaudeStatusGitCommit</key><string>$COMMIT</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP/Contents/MacOS/claude-status-hook" "$APP" >/dev/null 2>&1 || true
-echo "Built $APP"
+plutil -lint "$APP/Contents/Info.plist" >/dev/null
+
+# Read-only lookup (untrusted self-signed identities are listed too without -v).
+HASH=""
+if [[ $ADHOC == 0 ]]; then
+  HASH="$(security find-identity -p codesigning 2>/dev/null \
+    | awk -v n="\"$IDENTITY_NAME\"" 'index($0, n) { print $2; exit }' || true)"
+fi
+
+if [[ -n "$HASH" ]]; then
+  echo "Signing with \"$IDENTITY_NAME\" ($HASH): the Accessibility grant survives rebuilds."
+  SIGN="$HASH"
+else
+  if [[ $ADHOC == 1 ]]; then
+    echo "Signing AD-HOC (--adhoc)."
+  else
+    echo "NOTE: no \"$IDENTITY_NAME\" code-signing identity found; signing AD-HOC."
+    echo "      macOS will treat every rebuild as a new app: re-grant Accessibility after each one."
+    echo "      Fix once with: Apps/ClaudeStatus/scripts/setup-signing --dry-run (then without --dry-run)"
+  fi
+  SIGN="-"
+fi
+# Inside out: the nested hook binary first, then the bundle (which seals Info.plist).
+codesign --force --sign "$SIGN" --timestamp=none --identifier "$BUNDLE_ID.hook" "$APP/Contents/MacOS/claude-status-hook"
+codesign --force --sign "$SIGN" --timestamp=none "$APP"
+codesign --verify --strict "$APP"
+
+echo "Built $APP  (version $VERSION, build $BUILD, $COMMIT)"
+codesign -dv "$APP" 2>&1 | grep -E '^(Identifier|Authority|Signature|TeamIdentifier)=' | sed 's/^/  /'
+echo "  designated requirement: $(codesign -d -r- "$APP" 2>&1 | sed -n 's/^#* *designated => //p')"
 echo "Start:  open \"$APP\"      (add --args --debug only for testing)"
