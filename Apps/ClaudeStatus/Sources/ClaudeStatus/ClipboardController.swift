@@ -24,6 +24,8 @@ final class ClipboardController {
     private var lastChangeCount: Int
     private var timer: Timer?
     private(set) var lastAction: String?
+    /// Applicable transforms per entry (results included). In memory only, like the history.
+    private var offerCache: [UUID: (content: ClipContent, offers: [TransformOffer])] = [:]
 
     /// Called after the history/pins change.
     var onChange: (() -> Void)?
@@ -126,16 +128,46 @@ final class ClipboardController {
         write(entry.content)
         // A tapped recent entry becomes the newest (pins stay where they are).
         if !history.isPinned(id) { history.record(entry.content) }
+        return paste(label: "tap: copied \(entry.content.kind.name) len=\(entry.content.length)")
+    }
+
+    /// Applicable transforms for an entry (cached; bounded by ClipTransforms.maxInputBytes).
+    func offers(for id: UUID) -> [TransformOffer] {
+        guard let entry = history.entry(id: id) else { return [] }
+        if let c = offerCache[id], c.content.sameContent(as: entry.content) { return c.offers }
+        let start = Date()
+        let offers = ClipTransforms.offers(for: entry.content)
+        let ms = Date().timeIntervalSince(start) * 1000
+        if ms > 20 { log(String(format: "clipboard: transforms for %@ len=%d took %.0f ms", entry.content.kind.name, entry.content.length, ms)) }
+        offerCache[id] = (entry.content, offers)
+        let live = Set(history.recent.map(\.id) + history.pins.map(\.id))
+        offerCache = offerCache.filter { live.contains($0.key) }
+        return offers
+    }
+
+    /// Pastes a transform's result. The result becomes the newest entry; the
+    /// original entry stays where it is, unchanged.
+    func applyTransform(id: UUID, transform: String) -> TapOutcome {
+        guard let entry = history.entry(id: id),
+              let offer = offers(for: id).first(where: { $0.id == transform }) else { return .failed }
+        let result = ClipContent.text(offer.result, kind: ClipClassifier.classify(offer.result))
+        write(result)
+        history.record(result)
+        return paste(label: "transform \(offer.id): \(entry.content.kind.name) len=\(entry.content.length) -> \(result.kind.name) len=\(result.length)")
+    }
+
+    /// Shared tail of tap/transform: the pasteboard already holds the content.
+    private func paste(label: String) -> TapOutcome {
         let decision = PasteDecision.decide(accessibilityTrusted: accessibilityTrusted, synthesisAllowed: synthesisAllowed)
         switch decision {
         case .copyAndPaste:
-            lastAction = "tap: copied \(entry.content.kind.name) len=\(entry.content.length), Cmd+V posted"
+            lastAction = "\(label), Cmd+V posted"
             log("clipboard: \(lastAction!)")
             onChange?()
             postCommandV()
             return .pasted
         case .copyOnly(let reason):
-            lastAction = "tap: copied \(entry.content.kind.name) len=\(entry.content.length), no keystroke (\(reason))"
+            lastAction = "\(label), no keystroke (\(reason))"
             log("clipboard: \(lastAction!)")
             onChange?()
             return .copiedOnly
@@ -153,6 +185,7 @@ final class ClipboardController {
 
     func clearHistory() {
         history.clearHistory()
+        offerCache = offerCache.filter { id, _ in history.isPinned(id) }
         lastAction = "clear"
         log("clipboard: history cleared (pins kept: \(history.pins.count))")
         onChange?()
@@ -228,7 +261,7 @@ final class ClipboardController {
 
     // MARK: Status
 
-    func snapshot(modeShown: Bool) -> ClipSnapshot {
+    func snapshot(modeShown: Bool, detailSlot: String? = nil) -> ClipSnapshot {
         var slot: String?, kind: String?, length: Int?
         // Only inspect the watched pasteboard when it is the private debug one.
         if isPrivate {
@@ -240,11 +273,13 @@ final class ClipboardController {
             }
         }
         return ClipSnapshot(mode: isPrivate ? "debug-private" : "general",
-                            recent: ClipSnapshot.items(history.recent, prefix: "r", includePreview: isPrivate),
-                            pins: ClipSnapshot.items(history.pins, prefix: "p", includePreview: isPrivate),
+                            recent: ClipSnapshot.items(history.recent, prefix: "r", includePreview: isPrivate,
+                                                       transforms: { self.offers(for: $0.id).map(\.id) }),
+                            pins: ClipSnapshot.items(history.pins, prefix: "p", includePreview: isPrivate,
+                                                     transforms: { self.offers(for: $0.id).map(\.id) }),
                             pasteboardSlot: slot, pasteboardKind: kind, pasteboardLength: length,
                             accessibilityTrusted: accessibilityTrusted, keystrokeSynthesisAllowed: synthesisAllowed,
-                            clipboardModeShown: modeShown, lastAction: lastAction)
+                            clipboardModeShown: modeShown, lastAction: lastAction, detailSlot: detailSlot)
     }
 }
 

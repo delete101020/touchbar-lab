@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clipboard.onChange = { [weak self] in self?.touchBar.clipboardChanged() }
         model.clipboardSnapshot = { [weak self] in
             guard let self else { return nil }
-            return self.clipboard.snapshot(modeShown: self.touchBar.clipboardMode)
+            return self.clipboard.snapshot(modeShown: self.touchBar.clipboardMode, detailSlot: self.touchBar.clipboardDetailSlot)
         }
         model.onDebugClip = { [weak self] msg, conn in self?.handleDebugClip(msg, conn) }
         model.onChange = { [weak self] in
@@ -105,6 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "tap", "longpress":
             ok = touchBar.debugClipboardAction(slot: msg.id ?? "r0", longPress: msg.behavior == "longpress")
             if !ok { log("debug-clip: no entry in slot \(msg.id ?? "r0")") }
+        case "detail":
+            ok = touchBar.debugClipboardDetail(slot: msg.id ?? "r0")
+            if !ok { log("debug-clip: no entry with transforms in slot \(msg.id ?? "r0")") }
+        case "transform":
+            ok = touchBar.debugClipboardTransform(slot: msg.id ?? "r0", transform: msg.text ?? "")
+            if !ok { log("debug-clip: transform \(msg.text ?? "?") not applicable to slot \(msg.id ?? "r0")") }
         case "clear": touchBar.debugClearHistory()
         case "write":
             ok = clipboard.debugWrite(text: msg.text, types: msg.types ?? [], imageSize: msg.imageSize)
@@ -114,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("debug-clip: unknown behavior \(msg.behavior ?? "nil")")
         }
         var snap = model.store.snapshot(debug: model.debug)
-        snap.clipboard = clipboard.snapshot(modeShown: touchBar.clipboardMode)
+        snap.clipboard = clipboard.snapshot(modeShown: touchBar.clipboardMode, detailSlot: touchBar.clipboardDetailSlot)
         conn.send(WireMessage(kind: .statusReply, id: ok ? "ok" : "error", snapshot: snap))
         conn.close()
     }

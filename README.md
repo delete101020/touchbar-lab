@@ -96,6 +96,26 @@ A second segment of the same app: a multi-slot clipboard history on the Touch Ba
   option: install it once, grant it, and run that. It is also ad-hoc signed, so re-running
   `bundle-app` needs a re-grant (remove the old entry and add it again). Only signing with a
   real certificate removes that.
+* **Transforms ("paste as …")**: an entry with something to offer shows a small `»` at
+  its right edge. The `»` is cyan when the entry was recognised (JWT, timestamp, …) and grey
+  when only the generic encoders apply. Tap `»` to open a row with the entry and one button
+  per transform; each button previews its result. Tap a button to paste the result through
+  the same path as a normal tap (⌘V, or "Copied — ⌘V to paste"). The result becomes the
+  newest entry and the original is left unchanged. In that row, `‹` returns to the list.
+  Entries over 64 KB and images get no transforms. Everything runs locally, and logs record
+  only the transform name, kind and lengths.
+
+  | Transform | Offered when |
+  |---|---|
+  | Decode JWT | three base64url segments; the header and payload decode to JSON objects and the header has `alg`. Output is `{"header": …, "payload": …}`, pretty-printed. **The signature is not verified**: the decoded claims prove nothing about who issued the token. |
+  | Date (local) / Date (UTC) | exactly 10 digits (seconds) or 13 digits (ms) between 2001-01-01 and 2099-12-31. Output is ISO 8601. |
+  | Epoch seconds | an RFC 3339 date-time with an explicit `Z` or `±hh:mm` offset (a date alone, or a time without an offset, is ambiguous and not offered) |
+  | Format JSON / Minify JSON | a valid JSON object or array, when the result differs. Key order and number literals are kept. |
+  | Convert colour | colour entries: hex ↔ `rgb()`/`rgba()` |
+  | Base64 decode | base64 or base64url, at least 8 characters, containing a digit or one of `+/=-_` (or at least 24 characters), that decodes to readable UTF-8 text |
+  | URL decode | contains `%XX` escapes, and all of them decode cleanly |
+  | Base64 encode / URL encode | any text (URL encode only when it changes something) |
+
 * **After a paste** the bar returns to where it was (the sessions bar, or collapsed).
   A permission request always pre-empts clipboard mode. Allow/Deny behave exactly as before,
   and clipboard mode comes back after the request is answered.
@@ -122,4 +142,6 @@ $S clip write "fake secret" --types org.nspasteboard.ConcealedType   # skipped
 $S clip show            # also: clip hide, clip clear
 $S clip tap r0          # r<i> = recent, p<i> = pin; reply shows pasteboardSlot
 $S clip longpress r1    # pin / unpin
+$S clip detail r0       # open the transform row; the reply lists transform ids per entry
+$S clip transform r0 jwt-decode
 ```

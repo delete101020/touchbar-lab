@@ -12,6 +12,8 @@ import Foundation
 /// any -> app:   `debug-bar` (show/hide the expanded bar) likewise --debug only.
 /// any -> app:   `debug-clip` clipboard segment test hooks, --debug only:
 ///               behavior "show" | "hide" | "tap" | "longpress" (id = slot "r0"/"p0") |
+///               "detail" (id = slot: open its transform row) | "transform" (id = slot,
+///               text = transform id) |
 ///               "clear" | "write" (text/types/imageSize; only into a private debug pasteboard).
 public struct WireMessage: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {

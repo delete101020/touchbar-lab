@@ -24,6 +24,9 @@
 #   bar show|hide                         show/hide the expanded bar (--debug only)
 #   clip show|hide|clear                  clipboard mode on/off, clear history (--debug only)
 #   clip tap|longpress <slot>             act on entry r<i> (recent) / p<i> (pin) (--debug only)
+#   clip detail <slot>                    open the entry's transform row (--debug only)
+#   clip transform <slot> <transform-id>  paste a transform of the entry, e.g. jwt-decode
+#                                         (ids are listed per entry in the reply) (--debug only)
 #   clip write [text] [--types T,...] [--image N]
 #                                         simulate another app copying into the PRIVATE debug
 #                                         pasteboard (app must run --debug --debug-pasteboard)
@@ -50,7 +53,7 @@ while [[ $# -gt 0 && "$1" == --* ]]; do
   esac
 done
 CMD="${1:-}"; shift || true
-[[ -z "$CMD" ]] && { sed -n '2,31p' "$0"; exit 2; }
+[[ -z "$CMD" ]] && { sed -n '2,34p' "$0"; exit 2; }
 
 CFG="${CONFIG_DIR:-$HOME/.claude}"
 [[ -z "$TRANSCRIPT" ]] && TRANSCRIPT="$CFG/projects/-fake-project/$SESSION.jsonl"
@@ -90,8 +93,11 @@ args = sys.argv[1:]
 if not args: sys.exit("clip: show|hide|clear|tap <slot>|longpress <slot>|write [text] [--types a,b] [--image N]")
 b, rest = args[0], args[1:]
 m = {"kind": "debug-clip", "behavior": b}
-if b in ("tap", "longpress"):
+if b in ("tap", "longpress", "detail"):
     m["id"] = rest[0] if rest else "r0"
+elif b == "transform":
+    if len(rest) < 2: sys.exit("clip transform <slot> <transform-id>")
+    m["id"], m["text"] = rest[0], rest[1]
 elif b == "write":
     text = None; i = 0
     while i < len(rest):

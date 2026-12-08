@@ -37,6 +37,8 @@ final class TouchBarController: NSObject {
     private var clipboardMessageGeneration = 0
     /// Entry views currently on the bar, by slot ("r0", "p1") — debug tap/longpress.
     private var clipboardViews: [String: PressableItemView] = [:]
+    /// Entry whose transform row is open (nil = the entry list).
+    private var clipboardDetailId: UUID?
 
     init(model: AppModel) {
         self.model = model
@@ -48,6 +50,7 @@ final class TouchBarController: NSObject {
             // The close box may have hidden clipboard mode silently; a strip tap means "sessions".
             self?.clipboardMode = false
             self?.clipboardMessage = nil
+            self?.clipboardDetailId = nil
             self?.show(auto: false)
         }
     }
@@ -193,6 +196,8 @@ final class TouchBarController: NSObject {
         }
         autoPresented = false   // explicitly requested: don't auto-hide when a permission resolves
         clipboardMessage = nil
+        clipboardDetailId = nil
+        clipboardMessageGeneration += 1   // cancel a pending flash/exit
         log("touchbar: clipboard mode ON via \(source)\(model.store.permissions.isEmpty ? "" : " (permission request pending: it stays in front)")")
         show(auto: false)
     }
@@ -202,6 +207,8 @@ final class TouchBarController: NSObject {
         guard clipboardMode else { return }
         clipboardMode = false
         clipboardMessage = nil
+        clipboardDetailId = nil
+        clipboardMessageGeneration += 1   // cancel a pending flash/exit
         log("touchbar: clipboard mode OFF via \(source) (restoring \(clipboardReturnPresented ? "sessions bar" : "collapsed strip"))")
         if clipboardReturnPresented || !model.store.permissions.isEmpty {
             show(auto: autoPresented)
@@ -217,6 +224,7 @@ final class TouchBarController: NSObject {
 
     /// Clipboard content changed.
     func clipboardChanged() {
+        if let id = clipboardDetailId, clipboard?.history.entry(id: id) == nil { clipboardDetailId = nil }
         if isPresented && clipboardMode && model.store.permissions.isEmpty { rebuild() }
     }
 
@@ -253,6 +261,54 @@ final class TouchBarController: NSObject {
         }
     }
 
+    /// Opens (or closes, with nil) the transform row for an entry.
+    func openClipboardDetail(_ id: UUID?, via source: String) {
+        clipboardDetailId = id
+        if let id, let c = clipboard {
+            log("touchbar: transform row opened via \(source) (\(c.offers(for: id).count) transform(s))")
+        }
+        if isPresented { rebuild() }
+    }
+
+    func clipboardTransformTapped(_ id: UUID, transform: String, via source: String) {
+        guard let clipboard else { return }
+        switch clipboard.applyTransform(id: id, transform: transform) {
+        case .pasted: exitClipboardMode(via: "after-paste")
+        case .copiedOnly: flashClipboardMessage("Copied — ⌘V to paste", thenExit: true)
+        case .failed: log("touchbar: transform \(transform) not applicable / entry gone; ignored")
+        }
+    }
+
+    var clipboardDetailSlot: String? {
+        guard let id = clipboardDetailId, let h = clipboard?.history else { return nil }
+        if let i = h.recent.firstIndex(where: { $0.id == id }) { return "r\(i)" }
+        if let i = h.pins.firstIndex(where: { $0.id == id }) { return "p\(i)" }
+        return nil
+    }
+
+    /// Debug: open the transform row for `slot` (through the chevron if it is on the bar).
+    func debugClipboardDetail(slot: String) -> Bool {
+        guard let entry = clipboard?.history.entry(slot: slot), !(clipboard?.offers(for: entry.id).isEmpty ?? true) else { return false }
+        if let view = clipboardViews[slot], isPresented, clipboardMode, clipboardDetailId == nil {
+            view.simulateAccessoryTap()
+        } else {
+            openClipboardDetail(entry.id, via: "debug-clip")
+        }
+        return true
+    }
+
+    /// Debug: apply a transform to `slot` (through its button if that row is on the bar).
+    func debugClipboardTransform(slot: String, transform: String) -> Bool {
+        guard let entry = clipboard?.history.entry(slot: slot),
+              clipboard?.offers(for: entry.id).contains(where: { $0.id == transform }) == true else { return false }
+        if let view = clipboardViews["t:\(transform)"], isPresented, clipboardMode, clipboardDetailId == entry.id {
+            view.simulateTap()
+        } else {
+            clipboardTransformTapped(entry.id, transform: transform, via: "debug-clip")
+        }
+        return true
+    }
+
     /// Debug: act on the entry in `slot` through the same paths as a touch.
     func debugClipboardAction(slot: String, longPress: Bool) -> Bool {
         guard let entry = clipboard?.history.entry(slot: slot) else { return false }
@@ -270,8 +326,10 @@ final class TouchBarController: NSObject {
 
     private func symbol(_ name: String, color: NSColor = .white) -> NSView {
         let iv = NSImageView()
-        iv.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        // Palette colour baked into the image: the Touch Bar ignores contentTintColor here.
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        iv.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
         iv.contentTintColor = color
         iv.translatesAutoresizingMaskIntoConstraints = false
         iv.setContentHuggingPriority(.required, for: .horizontal)
@@ -328,7 +386,19 @@ final class TouchBarController: NSObject {
             l.textColor = .lightGray
             views.append(l)
         }
-        let v = PressableItemView(views: views)
+        var accessory: NSView?
+        let offers = clipboard?.offers(for: entry.id) ?? []
+        if !offers.isEmpty {
+            // Accent when the entry was recognised (JWT, timestamp, …); grey when only
+            // the generic encoders apply.
+            let recognised = offers.contains { !$0.isGeneric }
+            accessory = symbol("chevron.right.2", color: recognised ? .systemCyan : NSColor(white: 0.55, alpha: 1))
+        }
+        let v = PressableItemView(views: views, accessory: accessory)
+        if accessory != nil {
+            let id = entry.id
+            v.onAccessoryTap = { [weak self] in self?.openClipboardDetail(id, via: "touchbar-chevron") }
+        }
         if pinned {
             v.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.26, blue: 0.10, alpha: 1)
             v.borderColor = NSColor.systemYellow.withAlphaComponent(0.7)
@@ -361,6 +431,11 @@ final class TouchBarController: NSObject {
             return row
         }
 
+        if let id = clipboardDetailId, let entry = clipboard.history.entry(id: id) {
+            addDetail(entry, offers: clipboard.offers(for: id), to: row)
+            return row
+        }
+
         let h = clipboard.history
         if h.recent.isEmpty {
             let l = NSTextField(labelWithString: h.pins.isEmpty ? "Clipboard history is empty — copy something" : "No recent copies")
@@ -387,7 +462,36 @@ final class TouchBarController: NSObject {
         return row
     }
 
-    @objc private func clipboardBackTapped() { exitClipboardMode(via: "back-button") }
+    /// Transform row: entry preview, then one button per applicable transform.
+    private func addDetail(_ entry: ClipEntry, offers: [TransformOffer], to row: NSStackView) {
+        let preview = NSStackView(views: [glyph(for: entry), NSTextField(labelWithString: entry.preview)])
+        preview.spacing = 5
+        (preview.views.last as? NSTextField)?.textColor = .lightGray
+        (preview.views.last as? NSTextField)?.font = NSFont.systemFont(ofSize: 13)
+        row.addArrangedSubview(preview)
+        row.addArrangedSubview(symbol("arrow.right", color: .systemCyan))
+        let buttons = offers.map { offer -> NSView in
+            let title = NSTextField(labelWithString: offer.title)
+            title.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            title.textColor = .white
+            let result = NSTextField(labelWithString: ClipPreview.text(for: offer.result,
+                                                                       kind: ClipClassifier.classify(offer.result), maxLength: 16))
+            result.font = NSFont.systemFont(ofSize: 11)
+            result.textColor = .lightGray
+            let b = PressableItemView(views: [title, result])
+            if !offer.isGeneric { b.borderColor = NSColor.systemCyan.withAlphaComponent(0.6) }
+            let id = entry.id, tid = offer.id
+            b.onTap = { [weak self] in self?.clipboardTransformTapped(id, transform: tid, via: "touchbar-tap") }
+            clipboardViews["t:\(tid)"] = b
+            return b
+        }
+        row.addArrangedSubview(ScrollingStrip.make(buttons, minWidth: 200, maxWidth: 700))
+    }
+
+    @objc private func clipboardBackTapped() {
+        // In the transform row, back returns to the entry list; otherwise leaves clipboard mode.
+        if clipboardDetailId != nil { openClipboardDetail(nil, via: "back-button") } else { exitClipboardMode(via: "back-button") }
+    }
     @objc private func clipboardClearTapped() { clipboard?.clearHistory() }
     @objc private func clipboardButtonTapped() { enterClipboardMode(via: "sessions-bar-button") }
 
