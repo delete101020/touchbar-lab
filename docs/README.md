@@ -1,0 +1,56 @@
+# touchbar-lab docs
+
+A catalogue of the Touch Bar apps in this repo: what each one does, how far along
+it is, and what has and hasn't been checked on real hardware. Build and usage
+instructions live in the [root README](../README.md); these pages record status
+and decisions.
+
+Target machine: MacBook Pro 13" M2 (Touch Bar 1085×30 pt), macOS 15, Swift
+Package Manager with Command Line Tools only.
+
+## Apps
+
+| App | Status | Branch | What it does |
+|---|---|---|---|
+| [ClaudeStatus](apps/claude-status.md) | Built, on `master`. Not yet connected to real Claude Code sessions (hooks not installed). | `master` | Claude Code session state on the Touch Bar, with Allow / Deny for permission prompts. |
+| [Clipboard](apps/clipboard.md) | In development. | `feat/clipboard` | Recent clipboard entries and pinned snippets, one tap to paste. |
+
+Status words used here:
+
+- **Built**: code is merged, builds clean, unit tests pass, and it has been seen rendering on the physical Touch Bar via `screencapture -b`.
+- **In development**: being written on a feature branch; nothing on `master` yet.
+- **In daily use**: connected to the real thing and used for normal work. Nothing is at this stage yet.
+
+## Shared foundation
+
+`Packages/TouchBarKit` is the app-agnostic layer every app builds on. It wraps the
+private AppKit / DFRFoundation APIs for system-wide Touch Bar UI and checks each
+one at runtime, so a missing symbol logs a line instead of crashing.
+
+One constraint shapes everything: the Touch Bar shows a single system-wide bar at
+a time. Apps therefore do not compete as separate processes. The direction is one
+host app (currently ClaudeStatus) whose bar is made of segments, with a
+permission prompt always able to take over the whole bar.
+
+## How to add an app to this catalogue
+
+1. Add a page under `docs/apps/` using the same headings as the existing ones:
+   what it is, status, design decisions, verified / not verified, known limits.
+2. Add a row to the table above.
+3. Move it out of the backlog below if it was listed there.
+
+## Backlog
+
+Ideas discussed but not started, roughly in order of expected daily usefulness.
+
+| Idea | Notes |
+|---|---|
+| Usage meter for two accounts | Rate-limit usage per Claude account. Depends on whether Claude Code exposes limit data to the statusline command; unverified. Fallback is token totals from transcripts. |
+| Long-task progress | `tb run <command>` wrapper; bar shows elapsed time against the previous run of the same command, then green or red. |
+| Environment switcher | Shows the active AWS profile / kube context / `.env`, turning red on production. |
+| Listening ports | Dev servers currently listening; tap to open or kill. |
+| Repo scripts | Tap to run `package.json` scripts of the current repo. Pairs with long-task progress. |
+| Dev strip | Branch, Docker containers, CI state of the open PR. |
+| PR indicator | Review requested, CI red, new comments, via `gh`. |
+| Profile launcher | Open Claude Code in a given profile and recent project. |
+| Virtual pet | Animated character driven by the same hook events as ClaudeStatus. For fun rather than use. |
