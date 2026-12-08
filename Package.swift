@@ -4,7 +4,8 @@
 // One root package; each library/app lives under a custom path.
 //
 //   Packages/TouchBarKit  - reusable, app-agnostic system-wide Touch Bar helpers
-//   Apps/ClaudeStatus     - Claude Code session status + permission answering on the Touch Bar
+//   Apps/ClaudeStatus     - Claude Code session status + permission answering on the Touch Bar,
+//                           plus the clipboard and focus-sounds segments
 
 import PackageDescription
 
@@ -59,7 +60,7 @@ let package = Package(
         // Pure logic shared by the app, the hook CLI and the tests (no AppKit).
         .target(
             name: "ClaudeStatusCore",
-            dependencies: ["ClipboardCore"],
+            dependencies: ["ClipboardCore", "FocusCore"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatusCore"
         ),
         // Clipboard-history segment logic: history/de-dup/eviction, pins, classification,
@@ -68,9 +69,15 @@ let package = Package(
             name: "ClipboardCore",
             path: "Apps/ClaudeStatus/Sources/ClipboardCore"
         ),
+        // Focus-sounds segment logic: noise generators, gain ramp/mixer, timer, the
+        // (user intent, meeting, Claude) -> gain policy, prefs (Foundation only).
+        .target(
+            name: "FocusCore",
+            path: "Apps/ClaudeStatus/Sources/FocusCore"
+        ),
         .executableTarget(
             name: "ClaudeStatus",
-            dependencies: ["ClaudeStatusCore", "ClipboardCore", "TouchBarKit"],
+            dependencies: ["ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatus"
         ),
         .executableTarget(
@@ -89,6 +96,13 @@ let package = Package(
             name: "ClipboardCoreTests",
             dependencies: ["ClipboardCore"],
             path: "Apps/ClaudeStatus/Tests/ClipboardCoreTests",
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
+        ),
+        .testTarget(
+            name: "FocusCoreTests",
+            dependencies: ["FocusCore"],
+            path: "Apps/ClaudeStatus/Tests/FocusCoreTests",
             swiftSettings: cltTestingSwiftSettings,
             linkerSettings: cltTestingLinkerSettings
         ),

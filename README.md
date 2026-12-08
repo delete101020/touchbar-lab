@@ -145,3 +145,49 @@ $S clip longpress r1    # pin / unpin
 $S clip detail r0       # open the transform row; the reply lists transform ids per entry
 $S clip transform r0 jwt-decode
 ```
+
+### Focus sounds
+
+A third segment: generated background noise with its own volume and a focus timer.
+
+* **Open it**: the waveform button on the sessions bar (next to the clipboard button), or the
+  menu bar section *Focus Sounds*. Focus mode has back, play/stop, White / Pink / Brown,
+  a volume slider, a timer (Off / 25 / 50 / 90 min) and a draining bar with the time left.
+  **⌃⌥⌘N** toggles playback from anywhere (change `FocusController.hotKeyCode/hotKeyModifiers`).
+* **Sound** is generated in-process (AVAudioEngine source node, output only); there are no
+  audio files. Start, stop and switch fade, so there are no clicks. The volume is the
+  player's own (gain = volume²) and **never changes the system volume**. Volume and the last
+  sound are saved to `~/Library/Application Support/ClaudeStatus/focus-prefs.json` (0600).
+  Whether it was playing is not saved.
+* **Never autoplay**: nothing plays at launch or because of any event. Choosing a timer starts
+  playback; when it ends the noise fades out over 5 s and stops.
+* **While playing**: the sessions bar button turns green and shows the time left. The
+  Control Strip shows `♪` plus minutes left, in place of the session count, because the
+  slot is too narrow for both.
+* **Claude Code**: while a permission request is pending the noise drops to 25%, and it
+  comes back when the queue is empty. When a session finishes its turn (Stop) it dips
+  briefly to 30% as a cue. Uses the existing hook events; nothing new is installed.
+* **Meetings**: when the default input device is in use by another process (Core Audio
+  `kAudioDevicePropertyDeviceIsRunningSomewhere`), playback pauses, and it resumes 4 s after
+  the mic is released. Reading that property never opens the microphone and triggers no
+  permission prompt. The default input device is followed when it changes. **Limit:** when
+  input and output are the same device (most headsets) our own output would look like mic
+  use, so detection is off and the status says so. **The timer keeps counting during a
+  meeting**; if it runs out, playback does not resume afterwards.
+* **Precedence**: stopped by you > paused for meeting > ducked for Claude > normal.
+
+Testing without sound (`--debug-silent` requires `--debug`). The engine runs and levels are
+computed, but the output is zeros at volume 0. `focus play`, or a timer that would start
+playback, is refused without it. Prefs go to `focus-prefs-debug.json`.
+
+```bash
+.build/debug/ClaudeStatus --debug --debug-silent &
+S=Apps/ClaudeStatus/scripts/fake-event
+$S focus show            # also: focus hide
+$S focus play            # also: focus stop
+$S focus sound brown     # white | pink | brown
+$S focus volume 0.4
+$S focus timer 0.1       # minutes (fractions ok) or "off"
+$S focus mic on          # simulate a meeting; "off" ends it, "real" returns to Core Audio
+$S status                # "focus" section: state, targetGain, currentGain, generatedRMS, outputPeak, …
+```

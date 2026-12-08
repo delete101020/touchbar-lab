@@ -1,4 +1,5 @@
 import ClipboardCore
+import FocusCore
 import Foundation
 
 /// Newline-delimited JSON messages exchanged over the app's Unix domain socket.
@@ -15,6 +16,11 @@ import Foundation
 ///               "detail" (id = slot: open its transform row) | "transform" (id = slot,
 ///               text = transform id) |
 ///               "clear" | "write" (text/types/imageSize; only into a private debug pasteboard).
+/// any -> app:   `debug-focus` focus-sounds test hooks, --debug only:
+///               behavior "show" | "hide" | "play" | "stop" (play needs --debug-silent) |
+///               "sound" (text = white|pink|brown) | "volume" (text = 0...1) |
+///               "timer" (text = minutes, may be fractional, or "off") |
+///               "mic" (text = on|off|real: simulate a meeting / back to Core Audio).
 public struct WireMessage: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case event
@@ -25,6 +31,7 @@ public struct WireMessage: Codable, Equatable, Sendable {
         case debugAnswer = "debug-answer"
         case debugBar = "debug-bar"      // behavior "show" | "hide"; --debug only
         case debugClip = "debug-clip"    // see above; --debug only
+        case debugFocus = "debug-focus"  // see above; --debug only
     }
 
     public var kind: Kind
@@ -111,4 +118,6 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
     public var debug: Bool
     /// Clipboard segment state (kinds/lengths only; see ClipSnapshot).
     public var clipboard: ClipSnapshot?
+    /// Focus-sounds segment state.
+    public var focus: FocusSnapshot?
 }

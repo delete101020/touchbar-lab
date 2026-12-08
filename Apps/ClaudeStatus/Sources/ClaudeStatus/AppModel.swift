@@ -1,5 +1,6 @@
 import ClaudeStatusCore
 import ClipboardCore
+import FocusCore
 import Darwin
 import Foundation
 
@@ -19,6 +20,12 @@ final class AppModel {
     var onDebugClip: ((WireMessage, Connection) -> Void)?
     /// Clipboard state for the `status` reply (kinds/lengths only).
     var clipboardSnapshot: (() -> ClipSnapshot?)?
+    /// --debug only: focus-sounds test hooks. The handler owns `conn`.
+    var onDebugFocus: ((WireMessage, Connection) -> Void)?
+    /// Focus-sounds state for the `status` reply.
+    var focusSnapshot: (() -> FocusSnapshot?)?
+    /// A session finished its turn (Stop hook event).
+    var onTurnFinished: (() -> Void)?
 
     private var permissionConnections: [String: Connection] = [:]
     private var tokenRefreshAt: [SessionKey: Date] = [:]
@@ -40,6 +47,7 @@ final class AppModel {
         case .status:
             var snap = store.snapshot(debug: debug)
             snap.clipboard = clipboardSnapshot?()
+            snap.focus = focusSnapshot?()
             conn.send(WireMessage(kind: .statusReply, snapshot: snap))
             conn.close()
         case .debugAnswer:
@@ -59,6 +67,14 @@ final class AppModel {
                 handler(msg, conn)
             } else {
                 log("debug-clip IGNORED: app not launched with --debug")
+                conn.close()
+            }
+        case .debugFocus:
+            if debug, let handler = onDebugFocus {
+                log("debug-focus \(msg.behavior ?? "?")\(msg.text.map { " " + $0 } ?? "")")
+                handler(msg, conn)
+            } else {
+                log("debug-focus IGNORED: app not launched with --debug")
                 conn.close()
             }
         case .decision, .statusReply:
@@ -106,6 +122,7 @@ final class AppModel {
         }
         if ev.name == "SessionEnd" { tokenRefreshAt[key] = nil }
         onChange?()
+        if ev.name == "Stop" { onTurnFinished?() }
     }
 
     private func handlePermission(_ msg: WireMessage, conn: Connection) {

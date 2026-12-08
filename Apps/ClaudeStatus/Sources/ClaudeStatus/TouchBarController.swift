@@ -1,6 +1,7 @@
 import AppKit
 import ClaudeStatusCore
 import ClipboardCore
+import FocusCore
 import TouchBarKit
 
 /// Control Strip indicator + system-modal expanded bar (sessions or permission prompt).
@@ -40,6 +41,18 @@ final class TouchBarController: NSObject {
     /// Entry whose transform row is open (nil = the entry list).
     private var clipboardDetailId: UUID?
 
+    /// Focus-sounds segment (nil if not set up).
+    var focus: FocusController?
+    /// Whole-bar focus mode. Mutually exclusive with clipboard mode; a permission
+    /// request pre-empts it like everything else.
+    private(set) var focusMode = false
+    private var focusReturnPresented = false
+    /// Views updated in place on each focus tick (no rebuild while the user drags).
+    private weak var focusTimeLabel: NSTextField?
+    private weak var focusDrain: DrainBar?
+    private weak var focusIndicator: NSButton?
+    private var lastStripText: NSAttributedString?
+
     init(model: AppModel) {
         self.model = model
         self.strip = ControlStripItem(identifier: TouchBarController.stripIdentifier, title: "○")
@@ -49,6 +62,7 @@ final class TouchBarController: NSObject {
         strip.onTap = { [weak self] in
             // The close box may have hidden clipboard mode silently; a strip tap means "sessions".
             self?.clipboardMode = false
+            self?.focusMode = false
             self?.clipboardMessage = nil
             self?.clipboardDetailId = nil
             self?.show(auto: false)
@@ -84,7 +98,7 @@ final class TouchBarController: NSObject {
 
     private var desiredPlacement: SystemTouchBar.Placement {
         // Clipboard mode uses the wide placement too (room for the entries).
-        (model.store.permissions.isEmpty && !clipboardMode) ? .standard : Self.permissionPlacement
+        (model.store.permissions.isEmpty && !clipboardMode && !focusMode) ? .standard : Self.permissionPlacement
     }
 
     func show(auto: Bool) {
@@ -154,10 +168,26 @@ final class TouchBarController: NSObject {
         case .idle: count = store.sessions.count
         case .none: count = 0
         }
-        if count > 0 {
+        // The Control Strip slot is fixed at ~55 pt (the system ignores a wider button), so
+        // while the focus sign is shown the session count gives way to it; the glyph's
+        // colour still carries the aggregate state, and the sessions bar has the details.
+        let focusSign = focus?.userPlaying == true
+        if count > 0 && !focusSign {
             s.append(NSAttributedString(string: " \(count)", attributes: [.foregroundColor: NSColor.white,
                                                                          .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)]))
         }
+        // Focus sounds: a small note (green playing, grey paused/ducked) + minutes left.
+        if let focus, focus.userPlaying {
+            let color: NSColor = focus.state == .playing || focus.state == .dipping ? .systemGreen : .systemGray
+            var t = "♪"
+            // Whole minutes left, no unit (the slot fits ~3 characters after the glyph).
+            if let r = focus.remaining { t += r < 60 ? "<1" : "\(Int((r / 60).rounded(.up)))" }
+            s.append(NSAttributedString(string: t, attributes: [.foregroundColor: color,
+                                                               .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)]))
+        }
+        // Avoid redundant updates (called on every focus tick).
+        if let last = lastStripText, last.isEqual(to: s) { return }
+        lastStripText = s.copy() as? NSAttributedString
         strip.setTitle(s)
     }
 
@@ -178,6 +208,11 @@ final class TouchBarController: NSObject {
             allowButton = nil
             denyButton = nil
             mainItem.view = clipboardView(clipboard)
+        } else if focusMode, let focus {
+            allowButton = nil
+            denyButton = nil
+            clipboardViews = [:]
+            mainItem.view = focusView(focus)
         } else {
             allowButton = nil
             denyButton = nil
@@ -186,12 +221,151 @@ final class TouchBarController: NSObject {
         }
     }
 
+    // MARK: Focus mode
+
+    func enterFocusMode(via source: String) {
+        guard focus != nil else { return }
+        if !focusMode {
+            focusReturnPresented = clipboardMode ? clipboardReturnPresented : isPresented
+            clipboardMode = false
+            clipboardDetailId = nil
+            clipboardMessage = nil
+            focusMode = true
+        }
+        autoPresented = false
+        log("touchbar: focus mode ON via \(source)\(model.store.permissions.isEmpty ? "" : " (permission request pending: it stays in front)")")
+        show(auto: false)
+    }
+
+    func exitFocusMode(via source: String) {
+        guard focusMode else { return }
+        focusMode = false
+        log("touchbar: focus mode OFF via \(source) (restoring \(focusReturnPresented ? "sessions bar" : "collapsed strip"))")
+        if focusReturnPresented || !model.store.permissions.isEmpty {
+            show(auto: autoPresented)
+        } else {
+            rebuild()
+            hide()
+        }
+    }
+
+    /// Focus state changed (playing/ducked/…, sound, timer).
+    func focusChanged() {
+        updateStrip()
+        if isPresented { rebuild() }   // the permission view ignores this (no re-arm)
+    }
+
+    /// ~4 Hz while focus audio is active: remaining time, drain bar, indicators.
+    func focusTick() {
+        updateStrip()
+        guard let focus else { return }
+        focusDrain?.progress = focus.progress ?? 0
+        focusTimeLabel?.stringValue = focusStatusText(focus)
+        focusIndicator?.title = focusIndicatorTitle(focus)
+    }
+
+    private func focusStatusText(_ f: FocusController) -> String {
+        var parts: [String] = []
+        if let r = f.remaining { parts.append(FocusTimer.format(r)) }
+        switch f.state {
+        case .stopped: parts.append("Stopped")
+        case .pausedForMeeting: parts.append("Paused · meeting")
+        case .ducked: parts.append("Ducked")
+        case .playing, .dipping: if parts.isEmpty { parts.append("Playing") }
+        }
+        if f.silent { parts.append("silent") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func focusIndicatorTitle(_ f: FocusController) -> String {
+        guard f.userPlaying else { return "" }
+        return f.remaining.map { FocusTimer.compact($0) } ?? ""
+    }
+
+    private func focusColor(_ f: FocusController) -> NSColor {
+        switch f.state {
+        case .playing, .dipping: return .systemGreen
+        case .ducked: return .systemOrange
+        case .pausedForMeeting: return .systemYellow
+        case .stopped: return .white
+        }
+    }
+
+    private func focusView(_ f: FocusController) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 8
+        row.alignment = .centerY
+
+        let back = NSButton(image: NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")!,
+                            target: self, action: #selector(focusBackTapped))
+        back.bezelStyle = .rounded
+        row.addArrangedSubview(back)
+
+        let play = NSButton(image: coloredSymbol(f.userPlaying ? "stop.fill" : "play.fill",
+                                                 color: f.userPlaying ? .systemRed : .systemGreen),
+                            target: self, action: #selector(focusPlayTapped))
+        play.bezelStyle = .rounded
+        play.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        row.addArrangedSubview(play)
+
+        let sounds = NSSegmentedControl(labels: NoiseKind.allCases.map(\.title), trackingMode: .selectOne,
+                                        target: self, action: #selector(focusSoundChanged(_:)))
+        sounds.selectedSegment = NoiseKind.allCases.firstIndex(of: f.prefs.sound) ?? 0
+        row.addArrangedSubview(sounds)
+
+        row.addArrangedSubview(symbol("speaker.wave.1.fill", color: .lightGray))
+        let slider = TouchSlider(value: f.prefs.volume, width: 130)
+        slider.tint = .systemGreen
+        slider.onChange = { [weak self] v, final in self?.focus?.setVolume(v, final: final, via: "touchbar-slider") }
+        row.addArrangedSubview(slider)
+
+        let timers = NSSegmentedControl(labels: ["Off"] + FocusTimer.choices.map(String.init), trackingMode: .selectOne,
+                                        target: self, action: #selector(focusTimerChanged(_:)))
+        if let m = f.timer.minutes {
+            timers.selectedSegment = FocusTimer.choices.firstIndex(where: { Double($0) == m }).map { $0 + 1 } ?? -1
+        } else {
+            timers.selectedSegment = 0
+        }
+        row.addArrangedSubview(timers)
+
+        let drain = DrainBar(progress: f.progress ?? 0, width: 90, tint: focusColor(f))
+        row.addArrangedSubview(drain)
+        let label = NSTextField(labelWithString: focusStatusText(f))
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        label.textColor = focusColor(f)
+        label.lineBreakMode = .byTruncatingTail
+        row.addArrangedSubview(label)
+        focusDrain = drain
+        focusTimeLabel = label
+        return row
+    }
+
+    private func coloredSymbol(_ name: String, color: NSColor) -> NSImage {
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil)!.withSymbolConfiguration(config)!
+    }
+
+    @objc private func focusBackTapped() { exitFocusMode(via: "back-button") }
+    @objc private func focusPlayTapped() { focus?.toggle(via: "touchbar") }
+    @objc private func focusButtonTapped() { enterFocusMode(via: "sessions-bar-button") }
+    @objc private func focusSoundChanged(_ sender: NSSegmentedControl) {
+        guard NoiseKind.allCases.indices.contains(sender.selectedSegment) else { return }
+        focus?.setSound(NoiseKind.allCases[sender.selectedSegment], via: "touchbar")
+    }
+    @objc private func focusTimerChanged(_ sender: NSSegmentedControl) {
+        let i = sender.selectedSegment
+        focus?.setTimer(minutes: i <= 0 ? nil : Double(FocusTimer.choices[i - 1]), via: "touchbar")
+    }
+
     // MARK: Clipboard mode
 
     func enterClipboardMode(via source: String) {
         guard clipboard != nil else { return }
         if !clipboardMode {
-            clipboardReturnPresented = isPresented
+            clipboardReturnPresented = focusMode ? focusReturnPresented : isPresented
+            focusMode = false
             clipboardMode = true
         }
         autoPresented = false   // explicitly requested: don't auto-hide when a permission resolves
@@ -549,6 +723,17 @@ final class TouchBarController: NSObject {
                              target: self, action: #selector(clipboardButtonTapped))
             b.bezelStyle = .rounded
             row.addArrangedSubview(b)
+        }
+        if let focus {
+            // Focus sounds: green waveform (+ minutes left) while playing.
+            let b = NSButton(title: focusIndicatorTitle(focus),
+                             image: coloredSymbol("waveform", color: focus.userPlaying ? focusColor(focus) : .white),
+                             target: self, action: #selector(focusButtonTapped))
+            b.imagePosition = .imageLeading
+            b.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+            b.bezelStyle = .rounded
+            row.addArrangedSubview(b)
+            focusIndicator = b
         }
         if sessions.isEmpty {
             let l = NSTextField(labelWithString: "No Claude Code sessions")

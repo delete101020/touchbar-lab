@@ -1,9 +1,12 @@
 // ClaudeStatus: background (no Dock icon) app showing Claude Code session state on
 // the Touch Bar system-wide, and answering PermissionRequest hooks via Allow/Deny.
 //
-// Usage: ClaudeStatus [--debug [--debug-pasteboard]]
-//   --debug             honour `debug-answer` / `debug-bar` / `debug-clip` socket messages
-//                       (test-only paths). OFF by default.
+// Usage: ClaudeStatus [--debug [--debug-pasteboard] [--debug-silent]]
+//   --debug             honour `debug-answer` / `debug-bar` / `debug-clip` / `debug-focus`
+//                       socket messages (test-only paths). OFF by default.
+//   --debug-silent      (requires --debug) focus sounds run the audio engine but write
+//                       silence and set the output volume to 0. `debug-focus play` is
+//                       refused without it.
 //   --debug-pasteboard  (requires --debug) the clipboard segment watches a uniquely named
 //                       private NSPasteboard instead of the general one, and never
 //                       synthesizes Cmd+V. For tests with fake content.
@@ -11,6 +14,7 @@
 import AppKit
 import ClaudeStatusCore
 import ClipboardCore
+import FocusCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -21,8 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pruneTimer: Timer?
     let clipboard: ClipboardController
     var hotKey: GlobalHotKey?
+    let focus: FocusController
+    var focusHotKey: GlobalHotKey?
 
-    init(debug: Bool, privatePasteboard: Bool) {
+    init(debug: Bool, privatePasteboard: Bool, silentAudio: Bool) {
+        focus = FocusController(silent: silentAudio)
         model = AppModel(debug: debug)
         let pb = privatePasteboard
             ? NSPasteboard(name: NSPasteboard.Name("dev.touchbarlab.ClaudeStatus.debug.\(UUID().uuidString)"))
@@ -37,7 +44,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         touchBar = TouchBarController(model: model)
         touchBar.clipboard = clipboard
-        menuBar = MenuBarController(model: model, touchBar: touchBar, clipboard: clipboard)
+        touchBar.focus = focus
+        menuBar = MenuBarController(model: model, touchBar: touchBar, clipboard: clipboard, focus: focus)
+        focus.onStateChange = { [weak self] in
+            self?.touchBar.focusChanged()
+            self?.menuBar.refresh()
+        }
+        focus.onTick = { [weak self] in self?.touchBar.focusTick() }
+        model.onTurnFinished = { [weak self] in self?.focus.turnFinished() }
+        model.focusSnapshot = { [weak self] in
+            guard let self else { return nil }
+            return self.focus.snapshot(modeShown: self.touchBar.focusMode)
+        }
+        model.onDebugFocus = { [weak self] msg, conn in self?.handleDebugFocus(msg, conn) }
         clipboard.onChange = { [weak self] in self?.touchBar.clipboardChanged() }
         model.clipboardSnapshot = { [weak self] in
             guard let self else { return nil }
@@ -45,8 +64,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.onDebugClip = { [weak self] msg, conn in self?.handleDebugClip(msg, conn) }
         model.onChange = { [weak self] in
-            self?.touchBar.refresh()
-            self?.menuBar.refresh()
+            guard let self else { return }
+            // Claude side of the focus policy: duck while a permission request is pending.
+            self.focus.setPermissionPending(!self.model.store.permissions.isEmpty)
+            self.touchBar.refresh()
+            self.menuBar.refresh()
         }
         model.onPermissionQueued = { [weak self] req in self?.touchBar.permissionQueued(req) }
         model.onDebugBar = { [weak self] show in
@@ -81,6 +103,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             log("clipboard: global hotkey \(ClipboardController.hotKeyDescription) NOT registered (OSStatus \(st); already taken?)")
         }
+        focus.start()
+        let fhk = GlobalHotKey { [weak self] in self?.focus.toggle(via: "hotkey") }
+        let fst = fhk.register(keyCode: FocusController.hotKeyCode, modifiers: FocusController.hotKeyModifiers)
+        if fst == noErr {
+            focusHotKey = fhk
+            log("focus: global hotkey \(FocusController.hotKeyDescription) registered (toggles playback)")
+        } else {
+            log("focus: global hotkey \(FocusController.hotKeyDescription) NOT registered (OSStatus \(fst); already taken?)")
+        }
 
         pruneTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in
             MainActor.assumeIsolated { model.prune() }
@@ -92,8 +123,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.dismissAll()   // waiting hooks get EOF -> no output -> terminal prompt
         server?.stop()
         clipboard.stop()
+        focus.shutdown()
         hotKey?.unregister()
+        focusHotKey?.unregister()
         touchBar?.uninstall()
+    }
+
+    /// --debug only (AppModel gates it). Replies with a status snapshot, then closes.
+    private func handleDebugFocus(_ msg: WireMessage, _ conn: Connection) {
+        var ok = true
+        switch msg.behavior {
+        case "show": touchBar.enterFocusMode(via: "debug-focus")
+        case "hide": touchBar.exitFocusMode(via: "debug-focus")
+        case "play":
+            // Never make sound from a test command: only in silent mode.
+            if focus.silent { focus.play(via: "debug-focus") } else {
+                ok = false
+                log("debug-focus play REFUSED: app not launched with --debug-silent")
+            }
+        case "stop": focus.stop(via: "debug-focus")
+        case "sound":
+            if let k = msg.text.flatMap(NoiseKind.init(rawValue:)) { focus.setSound(k, via: "debug-focus") } else { ok = false }
+        case "volume":
+            if let v = msg.text.flatMap(Double.init) { focus.setVolume(v, final: true, via: "debug-focus") } else { ok = false }
+        case "timer":
+            if msg.text == "off" { focus.setTimer(minutes: nil, via: "debug-focus") }
+            else if let m = msg.text.flatMap(Double.init), m > 0 {
+                if focus.silent || focus.userPlaying { focus.setTimer(minutes: m, via: "debug-focus") } else {
+                    ok = false   // a timer would start playback
+                    log("debug-focus timer REFUSED: would start audible playback (no --debug-silent)")
+                }
+            } else { ok = false }
+        case "mic":
+            switch msg.text {
+            case "on": focus.setMicOverride(true)
+            case "off": focus.setMicOverride(false)
+            case "real": focus.setMicOverride(nil)
+            default: ok = false
+            }
+        default:
+            ok = false
+            log("debug-focus: unknown behavior \(msg.behavior ?? "nil")")
+        }
+        var snap = model.store.snapshot(debug: model.debug)
+        snap.focus = focus.snapshot(modeShown: touchBar.focusMode)
+        conn.send(WireMessage(kind: .statusReply, id: ok ? "ok" : "error", snapshot: snap))
+        conn.close()
     }
 
     /// --debug only (AppModel gates it). Replies with a status snapshot, then closes.
@@ -128,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 let debug = CommandLine.arguments.contains("--debug")
 let wantsPrivatePasteboard = CommandLine.arguments.contains("--debug-pasteboard")
+let wantsSilentAudio = CommandLine.arguments.contains("--debug-silent")
 try? FileManager.default.createDirectory(atPath: Paths.supportDir, withIntermediateDirectories: true,
                                          attributes: [.posixPermissions: 0o700])
 log.open(path: Paths.logPath)
@@ -148,6 +224,10 @@ app.setActivationPolicy(.accessory)
 if wantsPrivatePasteboard && !debug {
     log("--debug-pasteboard ignored: it requires --debug (watching the general pasteboard)")
 }
-let delegate = AppDelegate(debug: debug, privatePasteboard: wantsPrivatePasteboard && debug)
+if wantsSilentAudio && !debug {
+    log("--debug-silent ignored: it requires --debug")
+}
+let delegate = AppDelegate(debug: debug, privatePasteboard: wantsPrivatePasteboard && debug,
+                           silentAudio: wantsSilentAudio && debug)
 app.delegate = delegate
 app.run()

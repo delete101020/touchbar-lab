@@ -216,6 +216,7 @@ public struct SessionStore: Sendable {
                       toolName: $0.toolName, summary: $0.summary)
             },
             debug: debug,
-            clipboard: nil)
+            clipboard: nil,
+            focus: nil)
     }
 }
