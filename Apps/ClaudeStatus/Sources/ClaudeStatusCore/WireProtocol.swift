@@ -1,3 +1,4 @@
+import ClipboardCore
 import Foundation
 
 /// Newline-delimited JSON messages exchanged over the app's Unix domain socket.
@@ -9,6 +10,9 @@ import Foundation
 /// any -> app:   `status`      app replies with one `status-reply` line (read-only).
 /// any -> app:   `debug-answer` honoured ONLY when the app was launched with --debug.
 /// any -> app:   `debug-bar` (show/hide the expanded bar) likewise --debug only.
+/// any -> app:   `debug-clip` clipboard segment test hooks, --debug only:
+///               behavior "show" | "hide" | "tap" | "longpress" (id = slot "r0"/"p0") |
+///               "clear" | "write" (text/types/imageSize; only into a private debug pasteboard).
 public struct WireMessage: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case event
@@ -18,6 +22,7 @@ public struct WireMessage: Codable, Equatable, Sendable {
         case statusReply = "status-reply"
         case debugAnswer = "debug-answer"
         case debugBar = "debug-bar"      // behavior "show" | "hide"; --debug only
+        case debugClip = "debug-clip"    // see above; --debug only
     }
 
     public var kind: Kind
@@ -36,10 +41,15 @@ public struct WireMessage: Codable, Equatable, Sendable {
     public var behavior: String?
     /// status-reply payload.
     public var snapshot: StatusSnapshot?
+    /// debug-clip "write": fake content for the private debug pasteboard.
+    public var text: String?
+    public var types: [String]?
+    public var imageSize: Int?
 
     public init(kind: Kind, id: String? = nil, hook: JSONValue? = nil, configDir: String? = nil,
                 configDirSource: ProfileSource? = nil, envConfigDir: String? = nil, pid: Int32? = nil,
-                behavior: String? = nil, snapshot: StatusSnapshot? = nil) {
+                behavior: String? = nil, snapshot: StatusSnapshot? = nil,
+                text: String? = nil, types: [String]? = nil, imageSize: Int? = nil) {
         self.kind = kind
         self.id = id
         self.hook = hook
@@ -49,10 +59,14 @@ public struct WireMessage: Codable, Equatable, Sendable {
         self.pid = pid
         self.behavior = behavior
         self.snapshot = snapshot
+        self.text = text
+        self.types = types
+        self.imageSize = imageSize
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, id, hook, pid, behavior, snapshot
+        case kind, id, hook, pid, behavior, snapshot, text, types
+        case imageSize = "image_size"
         case configDir = "config_dir"
         case configDirSource = "config_dir_source"
         case envConfigDir = "env_config_dir"
@@ -93,4 +107,6 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
     public var sessions: [SessionInfo]
     public var permissions: [PermissionInfo]
     public var debug: Bool
+    /// Clipboard segment state (kinds/lengths only; see ClipSnapshot).
+    public var clipboard: ClipSnapshot?
 }

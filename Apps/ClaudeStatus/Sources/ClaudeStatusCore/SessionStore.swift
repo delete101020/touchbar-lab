@@ -215,6 +215,7 @@ public struct SessionStore: Sendable {
                 .init(id: $0.id, profile: $0.key.profile.label, sessionId: $0.key.sessionId,
                       toolName: $0.toolName, summary: $0.summary)
             },
-            debug: debug)
+            debug: debug,
+            clipboard: nil)
     }
 }

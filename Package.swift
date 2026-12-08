@@ -8,7 +8,18 @@
 
 import PackageDescription
 
+// swift-testing with Command Line Tools only (no Xcode): the framework lives outside the
+// default search paths, and CLT ships _Testing_Foundation without a swiftmodule, so skip
+// that cross-import overlay. (Run tests via Apps/ClaudeStatus/scripts/test.)
 let cltTestingFrameworks = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
+let cltTestingSwiftSettings: [SwiftSetting] = [.unsafeFlags([
+    "-F", cltTestingFrameworks,
+    "-plugin-path", "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing",
+    "-Xfrontend", "-disable-cross-import-overlays",
+])]
+let cltTestingLinkerSettings: [LinkerSetting] = [.unsafeFlags([
+    "-F", cltTestingFrameworks, "-Xlinker", "-rpath", "-Xlinker", cltTestingFrameworks,
+])]
 
 let package = Package(
     name: "touchbar-lab",
@@ -48,11 +59,18 @@ let package = Package(
         // Pure logic shared by the app, the hook CLI and the tests (no AppKit).
         .target(
             name: "ClaudeStatusCore",
+            dependencies: ["ClipboardCore"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatusCore"
+        ),
+        // Clipboard-history segment logic: history/de-dup/eviction, pins, classification,
+        // sensitive-type filtering, previews (Foundation only, no AppKit).
+        .target(
+            name: "ClipboardCore",
+            path: "Apps/ClaudeStatus/Sources/ClipboardCore"
         ),
         .executableTarget(
             name: "ClaudeStatus",
-            dependencies: ["ClaudeStatusCore", "TouchBarKit"],
+            dependencies: ["ClaudeStatusCore", "ClipboardCore", "TouchBarKit"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatus"
         ),
         .executableTarget(
@@ -64,14 +82,15 @@ let package = Package(
             name: "ClaudeStatusCoreTests",
             dependencies: ["ClaudeStatusCore"],
             path: "Apps/ClaudeStatus/Tests/ClaudeStatusCoreTests",
-            // swift-testing with Command Line Tools only (no Xcode): the framework lives
-            // outside the default search paths, so point the compiler/linker at it.
-            swiftSettings: [.unsafeFlags(["-F", cltTestingFrameworks,
-                                          "-plugin-path", "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing",
-                                          // CLT ships _Testing_Foundation without a swiftmodule; skip the overlay.
-                                          "-Xfrontend", "-disable-cross-import-overlays"])],
-            linkerSettings: [.unsafeFlags(["-F", cltTestingFrameworks,
-                                           "-Xlinker", "-rpath", "-Xlinker", cltTestingFrameworks])]
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
+        ),
+        .testTarget(
+            name: "ClipboardCoreTests",
+            dependencies: ["ClipboardCore"],
+            path: "Apps/ClaudeStatus/Tests/ClipboardCoreTests",
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
         ),
     ]
 )

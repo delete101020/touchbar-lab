@@ -22,6 +22,12 @@
 #   status                                print the app's state (JSON)
 #   answer allow|deny|dismiss [id]        send debug-answer (only works if app runs with --debug)
 #   bar show|hide                         show/hide the expanded bar (--debug only)
+#   clip show|hide|clear                  clipboard mode on/off, clear history (--debug only)
+#   clip tap|longpress <slot>             act on entry r<i> (recent) / p<i> (pin) (--debug only)
+#   clip write [text] [--types T,...] [--image N]
+#                                         simulate another app copying into the PRIVATE debug
+#                                         pasteboard (app must run --debug --debug-pasteboard)
+#   (each clip command prints the reply's clipboard section; `status` shows it too)
 #   raw '<json>'                          pipe arbitrary JSON into the hook
 set -euo pipefail
 
@@ -44,7 +50,7 @@ while [[ $# -gt 0 && "$1" == --* ]]; do
   esac
 done
 CMD="${1:-}"; shift || true
-[[ -z "$CMD" ]] && { sed -n '2,25p' "$0"; exit 2; }
+[[ -z "$CMD" ]] && { sed -n '2,31p' "$0"; exit 2; }
 
 CFG="${CONFIG_DIR:-$HOME/.claude}"
 [[ -z "$TRANSCRIPT" ]] && TRANSCRIPT="$CFG/projects/-fake-project/$SESSION.jsonl"
@@ -76,6 +82,30 @@ case "$CMD" in
     else sock_send "{\"kind\":\"debug-answer\",\"behavior\":\"$B\"}"; fi
     exit 0 ;;
   bar) sock_send "{\"kind\":\"debug-bar\",\"behavior\":\"${1:?show|hide}\"}"; exit 0 ;;
+  clip)
+    # Build the JSON in python so arbitrary fake text is escaped correctly.
+    MSG="$(/usr/bin/python3 -I - "$@" <<'PY'
+import json, sys
+args = sys.argv[1:]
+if not args: sys.exit("clip: show|hide|clear|tap <slot>|longpress <slot>|write [text] [--types a,b] [--image N]")
+b, rest = args[0], args[1:]
+m = {"kind": "debug-clip", "behavior": b}
+if b in ("tap", "longpress"):
+    m["id"] = rest[0] if rest else "r0"
+elif b == "write":
+    text = None; i = 0
+    while i < len(rest):
+        if rest[i] == "--types": m["types"] = [t for t in rest[i+1].split(",") if t]; i += 2
+        elif rest[i] == "--image": m["image_size"] = int(rest[i+1]); i += 2
+        else: text = rest[i]; i += 1
+    if text is not None: m["text"] = text
+print(json.dumps(m))
+PY
+)"
+    REPLY="$(sock_send "$MSG")"
+    if [[ -z "$REPLY" ]]; then echo "(no reply: app not running with --debug?)"; exit 1; fi
+    /usr/bin/python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); print(r.get("id"), json.dumps((r.get("snapshot") or {}).get("clipboard"), indent=1, ensure_ascii=False))' "$REPLY"
+    exit 0 ;;
 esac
 
 JSON="$(/usr/bin/python3 -I - "$CMD" "$SESSION" "$CWD" "$TRANSCRIPT" "$@" <<'PY'

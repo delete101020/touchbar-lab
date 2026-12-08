@@ -1,4 +1,5 @@
 import ClaudeStatusCore
+import ClipboardCore
 import Darwin
 import Foundation
 
@@ -13,6 +14,11 @@ final class AppModel {
     var onPermissionQueued: ((PermissionRequest) -> Void)?
     /// --debug only: show (true) / hide (false) the expanded bar.
     var onDebugBar: ((Bool) -> Void)?
+    /// --debug only: clipboard segment test hooks (show/hide/tap/longpress/clear/write).
+    /// The handler owns `conn` (replies and closes it).
+    var onDebugClip: ((WireMessage, Connection) -> Void)?
+    /// Clipboard state for the `status` reply (kinds/lengths only).
+    var clipboardSnapshot: (() -> ClipSnapshot?)?
 
     private var permissionConnections: [String: Connection] = [:]
     private var tokenRefreshAt: [SessionKey: Date] = [:]
@@ -32,7 +38,9 @@ final class AppModel {
         case .permission:
             handlePermission(msg, conn: conn)
         case .status:
-            conn.send(WireMessage(kind: .statusReply, snapshot: store.snapshot(debug: debug)))
+            var snap = store.snapshot(debug: debug)
+            snap.clipboard = clipboardSnapshot?()
+            conn.send(WireMessage(kind: .statusReply, snapshot: snap))
             conn.close()
         case .debugAnswer:
             handleDebugAnswer(msg)
@@ -45,6 +53,14 @@ final class AppModel {
                 log("debug-bar IGNORED: app not launched with --debug")
             }
             conn.close()
+        case .debugClip:
+            if debug, let handler = onDebugClip {
+                log("debug-clip \(msg.behavior ?? "?")\(msg.id.map { " " + $0 } ?? "")")
+                handler(msg, conn)
+            } else {
+                log("debug-clip IGNORED: app not launched with --debug")
+                conn.close()
+            }
         case .decision, .statusReply:
             log("socket: ignoring unexpected '\(msg.kind.rawValue)' from client #\(conn.serial)")
             conn.close()

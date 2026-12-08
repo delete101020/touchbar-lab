@@ -1,5 +1,6 @@
 import AppKit
 import ClaudeStatusCore
+import ClipboardCore
 import TouchBarKit
 
 /// Control Strip indicator + system-modal expanded bar (sessions or permission prompt).
@@ -25,13 +26,30 @@ final class TouchBarController: NSObject {
     private var allowButton: ArmedButton?
     private var denyButton: ArmedButton?
 
+    /// Clipboard segment (nil if not set up).
+    var clipboard: ClipboardController?
+    /// Whole-bar clipboard mode. A permission request always pre-empts it (rebuild()).
+    private(set) var clipboardMode = false
+    /// Was the expanded bar up before clipboard mode was entered? (restore target)
+    private var clipboardReturnPresented = false
+    /// Short-lived message replacing the clipboard strip ("Copied — ⌘V to paste").
+    private var clipboardMessage: String?
+    private var clipboardMessageGeneration = 0
+    /// Entry views currently on the bar, by slot ("r0", "p1") — debug tap/longpress.
+    private var clipboardViews: [String: PressableItemView] = [:]
+
     init(model: AppModel) {
         self.model = model
         self.strip = ControlStripItem(identifier: TouchBarController.stripIdentifier, title: "○")
         super.init()
         bar.templateItems = [mainItem]
         bar.defaultItemIdentifiers = [TouchBarController.mainIdentifier]
-        strip.onTap = { [weak self] in self?.show(auto: false) }
+        strip.onTap = { [weak self] in
+            // The close box may have hidden clipboard mode silently; a strip tap means "sessions".
+            self?.clipboardMode = false
+            self?.clipboardMessage = nil
+            self?.show(auto: false)
+        }
     }
 
     func install() {
@@ -62,13 +80,19 @@ final class TouchBarController: NSObject {
     private var presentedPlacement: SystemTouchBar.Placement?
 
     private var desiredPlacement: SystemTouchBar.Placement {
-        model.store.permissions.isEmpty ? .standard : Self.permissionPlacement
+        // Clipboard mode uses the wide placement too (room for the entries).
+        (model.store.permissions.isEmpty && !clipboardMode) ? .standard : Self.permissionPlacement
     }
 
     func show(auto: Bool) {
         if !isPresented { autoPresented = auto }
         rebuild()
         let placement = desiredPlacement
+        // Re-presenting an already-presented bar does not change its placement;
+        // minimize first so a switch to the wide placement takes effect.
+        if isPresented, let current = presentedPlacement, current != placement {
+            SystemTouchBar.minimize(bar)
+        }
         if SystemTouchBar.present(bar, trayIdentifier: Self.stripIdentifier, placement: placement) {
             isPresented = true
             presentedPlacement = placement
@@ -147,12 +171,225 @@ final class TouchBarController: NSObject {
             shownQueued = queued
             allowButton?.arm(after: Self.armDelay)
             denyButton?.arm(after: Self.armDelay)
+        } else if clipboardMode, let clipboard {
+            allowButton = nil
+            denyButton = nil
+            mainItem.view = clipboardView(clipboard)
         } else {
             allowButton = nil
             denyButton = nil
+            clipboardViews = [:]
             mainItem.view = sessionsView()
         }
     }
+
+    // MARK: Clipboard mode
+
+    func enterClipboardMode(via source: String) {
+        guard clipboard != nil else { return }
+        if !clipboardMode {
+            clipboardReturnPresented = isPresented
+            clipboardMode = true
+        }
+        autoPresented = false   // explicitly requested: don't auto-hide when a permission resolves
+        clipboardMessage = nil
+        log("touchbar: clipboard mode ON via \(source)\(model.store.permissions.isEmpty ? "" : " (permission request pending: it stays in front)")")
+        show(auto: false)
+    }
+
+    /// Leaves clipboard mode and returns the bar to where it was before.
+    func exitClipboardMode(via source: String) {
+        guard clipboardMode else { return }
+        clipboardMode = false
+        clipboardMessage = nil
+        log("touchbar: clipboard mode OFF via \(source) (restoring \(clipboardReturnPresented ? "sessions bar" : "collapsed strip"))")
+        if clipboardReturnPresented || !model.store.permissions.isEmpty {
+            show(auto: autoPresented)
+        } else {
+            rebuild()
+            hide()
+        }
+    }
+
+    func toggleClipboardMode(via source: String) {
+        if clipboardMode && isPresented { exitClipboardMode(via: source) } else { enterClipboardMode(via: source) }
+    }
+
+    /// Clipboard content changed.
+    func clipboardChanged() {
+        if isPresented && clipboardMode && model.store.permissions.isEmpty { rebuild() }
+    }
+
+    private func flashClipboardMessage(_ text: String, thenExit: Bool) {
+        clipboardMessage = text
+        clipboardMessageGeneration += 1
+        let gen = clipboardMessageGeneration
+        if isPresented { rebuild() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.clipboardMessageGeneration == gen else { return }
+                self.clipboardMessage = nil
+                if thenExit { self.exitClipboardMode(via: "after-copy") } else if self.isPresented { self.rebuild() }
+            }
+        }
+    }
+
+    func clipboardEntryTapped(_ id: UUID, via source: String) {
+        guard let clipboard else { return }
+        switch clipboard.tap(id: id) {
+        case .pasted: exitClipboardMode(via: "after-paste")
+        case .copiedOnly: flashClipboardMessage("Copied — ⌘V to paste", thenExit: true)
+        case .failed: log("touchbar: clipboard tap on a vanished entry ignored")
+        }
+    }
+
+    func clipboardEntryLongPressed(_ id: UUID, via source: String) {
+        guard let clipboard else { return }
+        switch clipboard.togglePin(id: id) {
+        case .pinned, .unpinned: if isPresented { rebuild() }
+        case .notPinnable: flashClipboardMessage("Images can't be pinned", thenExit: false)
+        case .pinLimit: flashClipboardMessage("Pin limit reached", thenExit: false)
+        case .notFound: break
+        }
+    }
+
+    /// Debug: act on the entry in `slot` through the same paths as a touch.
+    func debugClipboardAction(slot: String, longPress: Bool) -> Bool {
+        guard let entry = clipboard?.history.entry(slot: slot) else { return false }
+        if let view = clipboardViews[slot], isPresented, clipboardMode {
+            longPress ? view.simulateLongPress() : view.simulateTap()   // through the on-bar view
+        } else if longPress {
+            clipboardEntryLongPressed(entry.id, via: "debug-clip")
+        } else {
+            clipboardEntryTapped(entry.id, via: "debug-clip")
+        }
+        return true
+    }
+
+    func debugClearHistory() { clipboardClearTapped() }
+
+    private func symbol(_ name: String, color: NSColor = .white) -> NSView {
+        let iv = NSImageView()
+        iv.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        iv.contentTintColor = color
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.setContentHuggingPriority(.required, for: .horizontal)
+        return iv
+    }
+
+    private func glyph(for entry: ClipEntry) -> NSView {
+        switch entry.content {
+        case .image(let img):
+            let iv = NSImageView()
+            iv.image = img.thumbnailPNG.flatMap { NSImage(data: $0) }
+                ?? NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            iv.wantsLayer = true
+            iv.layer?.cornerRadius = 3
+            iv.layer?.masksToBounds = true
+            NSLayoutConstraint.activate([iv.widthAnchor.constraint(equalToConstant: ClipboardController.thumbnailSize.width),
+                                         iv.heightAnchor.constraint(equalToConstant: ClipboardController.thumbnailSize.height)])
+            return iv
+        case .text(_, let kind):
+            switch kind {
+            case .color(let c):
+                let sw = NSView()
+                sw.wantsLayer = true
+                sw.layer?.backgroundColor = NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a).cgColor
+                sw.layer?.cornerRadius = 8
+                sw.layer?.borderWidth = 1
+                sw.layer?.borderColor = NSColor(white: 1, alpha: 0.6).cgColor
+                sw.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([sw.widthAnchor.constraint(equalToConstant: 16),
+                                             sw.heightAnchor.constraint(equalToConstant: 16)])
+                return sw
+            case .url: return symbol("link", color: .systemBlue)
+            case .filePath: return symbol("doc", color: .systemTeal)
+            case .json: return symbol("curlybraces", color: .systemPurple)
+            case .shell: return symbol("terminal", color: .systemGreen)
+            case .text, .image: return symbol("text.alignleft", color: .lightGray)
+            }
+        }
+    }
+
+    private func entryView(_ entry: ClipEntry, slot: String, pinned: Bool) -> PressableItemView {
+        var views: [NSView] = [glyph(for: entry)]
+        if case .text = entry.content {
+            let l = NSTextField(labelWithString: entry.preview)
+            l.font = NSFont.systemFont(ofSize: 13)
+            l.textColor = .white
+            l.lineBreakMode = .byTruncatingTail
+            views.append(l)
+        } else {
+            let l = NSTextField(labelWithString: entry.preview)
+            l.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            l.textColor = .lightGray
+            views.append(l)
+        }
+        let v = PressableItemView(views: views)
+        if pinned {
+            v.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.26, blue: 0.10, alpha: 1)
+            v.borderColor = NSColor.systemYellow.withAlphaComponent(0.7)
+        }
+        let id = entry.id
+        v.onTap = { [weak self] in self?.clipboardEntryTapped(id, via: "touchbar-tap") }
+        v.onLongPress = { [weak self] in self?.clipboardEntryLongPressed(id, via: "touchbar-longpress") }
+        clipboardViews[slot] = v
+        return v
+    }
+
+    private func clipboardView(_ clipboard: ClipboardController) -> NSView {
+        clipboardViews = [:]
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 8
+        row.alignment = .centerY
+
+        let back = NSButton(image: NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")!,
+                            target: self, action: #selector(clipboardBackTapped))
+        back.bezelStyle = .rounded
+        row.addArrangedSubview(back)
+        row.addArrangedSubview(symbol("list.clipboard", color: .systemYellow))
+
+        if let msg = clipboardMessage {
+            let l = NSTextField(labelWithString: msg)
+            l.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+            l.textColor = .systemGreen
+            row.addArrangedSubview(l)
+            return row
+        }
+
+        let h = clipboard.history
+        if h.recent.isEmpty {
+            let l = NSTextField(labelWithString: h.pins.isEmpty ? "Clipboard history is empty — copy something" : "No recent copies")
+            l.textColor = .secondaryLabelColor
+            row.addArrangedSubview(l)
+        } else {
+            let views = h.recent.enumerated().map { entryView($1, slot: "r\($0)", pinned: false) }
+            row.addArrangedSubview(ScrollingStrip.make(views, minWidth: 120, maxWidth: h.pins.isEmpty ? 760 : 520))
+        }
+        if !h.pins.isEmpty {
+            let sep = NSBox()
+            sep.boxType = .separator
+            sep.translatesAutoresizingMaskIntoConstraints = false
+            sep.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            row.addArrangedSubview(sep)
+            row.addArrangedSubview(symbol("pin.fill", color: .systemYellow))
+            let views = h.pins.enumerated().map { entryView($1, slot: "p\($0)", pinned: true) }
+            row.addArrangedSubview(ScrollingStrip.make(views, minWidth: 100, maxWidth: 260))
+        }
+        let clear = NSButton(title: "Clear", target: self, action: #selector(clipboardClearTapped))
+        clear.bezelStyle = .rounded
+        clear.isEnabled = !h.recent.isEmpty
+        row.addArrangedSubview(clear)
+        return row
+    }
+
+    @objc private func clipboardBackTapped() { exitClipboardMode(via: "back-button") }
+    @objc private func clipboardClearTapped() { clipboard?.clearHistory() }
+    @objc private func clipboardButtonTapped() { enterClipboardMode(via: "sessions-bar-button") }
 
     private func badge(_ profile: Profile) -> NSView {
         let label = NSTextField(labelWithString: profile.label)
@@ -203,6 +440,12 @@ final class TouchBarController: NSObject {
         let row = NSStackView()
         row.orientation = .horizontal
         row.spacing = 6
+        if clipboard != nil {
+            let b = NSButton(image: NSImage(systemSymbolName: "list.clipboard", accessibilityDescription: "Clipboard history")!,
+                             target: self, action: #selector(clipboardButtonTapped))
+            b.bezelStyle = .rounded
+            row.addArrangedSubview(b)
+        }
         if sessions.isEmpty {
             let l = NSTextField(labelWithString: "No Claude Code sessions")
             l.textColor = .secondaryLabelColor

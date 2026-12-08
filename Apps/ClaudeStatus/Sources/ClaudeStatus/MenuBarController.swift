@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ClaudeStatusCore
 
 /// Minimal menu bar status item: aggregate glyph + count, session list, Quit.
@@ -6,12 +7,14 @@ import ClaudeStatusCore
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let model: AppModel
     private let touchBar: TouchBarController
+    private let clipboard: ClipboardController
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
 
-    init(model: AppModel, touchBar: TouchBarController) {
+    init(model: AppModel, touchBar: TouchBarController, clipboard: ClipboardController) {
         self.model = model
         self.touchBar = touchBar
+        self.clipboard = clipboard
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -66,6 +69,27 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             mi.isEnabled = touchBar.availability.systemModal
             menu.addItem(mi)
         }
+        menu.addItem(.separator())
+        let clip = NSMenuItem(title: "Clipboard History  (\(ClipboardController.hotKeyDescription))", action: #selector(toggleClipboard), keyEquivalent: "")
+        clip.target = self
+        clip.isEnabled = touchBar.availability.systemModal
+        menu.addItem(clip)
+        if clipboard.isPrivate {
+            let d = NSMenuItem(title: "Clipboard: watching PRIVATE debug pasteboard", action: nil, keyEquivalent: "")
+            d.isEnabled = false
+            menu.addItem(d)
+        }
+        if clipboard.accessibilityTrusted {
+            let a = NSMenuItem(title: "Paste on tap: enabled", action: nil, keyEquivalent: "")
+            a.isEnabled = false
+            menu.addItem(a)
+        } else {
+            // Only shows the standard system prompt when the user clicks it.
+            let a = NSMenuItem(title: "Enable Paste on Tap (Accessibility)…", action: #selector(requestAccessibility), keyEquivalent: "")
+            a.target = self
+            menu.addItem(a)
+        }
+        menu.addItem(.separator())
         let api = NSMenuItem(title: touchBar.availability.isFullyAvailable ? "Touch Bar APIs: available" : "Touch Bar APIs: MISSING (see log)",
                              action: nil, keyEquivalent: "")
         api.isEnabled = false
@@ -81,6 +105,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func showBar() { touchBar.show(auto: false) }
     @objc private func hideBar() { touchBar.hide() }
+    @objc private func toggleClipboard() { touchBar.toggleClipboardMode(via: "menu") }
+    @objc private func requestAccessibility() { clipboard.requestAccessibility() }
     @objc private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: Paths.logPath)) }
     @objc private func quit() { NSApp.terminate(nil) }
 }

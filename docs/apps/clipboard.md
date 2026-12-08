@@ -3,12 +3,41 @@
 Recent clipboard entries and pinned snippets on the Touch Bar, one tap to paste.
 The reference point is Windows' Win+V clipboard history.
 
-- **Status**: in development on `feat/clipboard`. Nothing on `master` yet.
-- **Code**: a new segment inside the ClaudeStatus app, with its pure logic in a
-  `ClipboardCore` library target.
+- **Status**: first version written on `feat/clipboard` (2026-12-08); not yet
+  tried by hand on the physical bar.
+- **Code**: a segment inside the ClaudeStatus app (`ClipboardController.swift`),
+  with its pure logic in the `ClipboardCore` library target.
+- **Hotkey**: ⌃⌥⌘V toggles clipboard mode.
 
-This page records the agreed scope. It will be updated with verified results
-once the first version is merged.
+## Verified
+
+All runs used a private test pasteboard with fake content, never the real clipboard.
+
+- Clean build; 40 unit tests pass across ClaudeStatus and ClipboardCore.
+- Capture and classification of URL, colour, JSON, shell command, plain text and image.
+- Entries carrying a concealed / transient marker are skipped before their
+  content is read; the log records kind and length only.
+- Pin by long-press, pins persisted with owner-only permissions, Clear keeps pins.
+- Tap puts the entry back on the pasteboard and moves it to the front.
+- Clipboard mode renders on the physical bar (checked with `screencapture -b`).
+- A permission request takes over the bar from clipboard mode.
+
+## Not yet verified
+
+- The real Cmd+V keystroke after granting Accessibility.
+- Long-press and scrolling under a finger.
+- Pressing the hotkey, and the Accessibility prompt from the menu bar item.
+
+## Known limits
+
+- About three recent entries are visible before scrolling once a pin and the
+  Clear button are on the bar, fewer than the 6 to 7 originally planned.
+- Paste is plain text: formatting from the source is not kept.
+- A copied file is stored as its path, so tapping pastes the path, not the file.
+- Secrets copied from apps that set no marker (terminal, browser, chat) are
+  captured like any other text. Use Clear, or quit the app, after handling them.
+- Both the debug binary and the bundled app are ad-hoc signed, so the
+  Accessibility grant has to be given again after a rebuild.
 
 ## What it is for
 
@@ -47,8 +76,3 @@ a window covering the screen.
 - Search.
 - Sync between machines.
 
-## Open questions
-
-- Default global hotkey.
-- Whether the Accessibility grant survives rebuilds in practice; an ad-hoc-signed
-  debug binary is expected to lose it, the bundled app should not.

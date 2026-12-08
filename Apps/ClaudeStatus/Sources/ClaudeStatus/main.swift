@@ -1,12 +1,16 @@
 // ClaudeStatus: background (no Dock icon) app showing Claude Code session state on
 // the Touch Bar system-wide, and answering PermissionRequest hooks via Allow/Deny.
 //
-// Usage: ClaudeStatus [--debug]
-//   --debug  honour `debug-answer` socket messages (test-only path to answer a
-//            permission request without tapping). OFF by default.
+// Usage: ClaudeStatus [--debug [--debug-pasteboard]]
+//   --debug             honour `debug-answer` / `debug-bar` / `debug-clip` socket messages
+//                       (test-only paths). OFF by default.
+//   --debug-pasteboard  (requires --debug) the clipboard segment watches a uniquely named
+//                       private NSPasteboard instead of the general one, and never
+//                       synthesizes Cmd+V. For tests with fake content.
 
 import AppKit
 import ClaudeStatusCore
+import ClipboardCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -15,9 +19,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var touchBar: TouchBarController!
     var menuBar: MenuBarController!
     var pruneTimer: Timer?
+    let clipboard: ClipboardController
+    var hotKey: GlobalHotKey?
 
-    init(debug: Bool) {
+    init(debug: Bool, privatePasteboard: Bool) {
         model = AppModel(debug: debug)
+        let pb = privatePasteboard
+            ? NSPasteboard(name: NSPasteboard.Name("dev.touchbarlab.ClaudeStatus.debug.\(UUID().uuidString)"))
+            : NSPasteboard.general
+        clipboard = ClipboardController(pasteboard: pb, isPrivate: privatePasteboard)
         super.init()
     }
 
@@ -26,7 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.debug { log("WARNING: --debug enabled: debug-answer messages can answer permission requests") }
 
         touchBar = TouchBarController(model: model)
-        menuBar = MenuBarController(model: model, touchBar: touchBar)
+        touchBar.clipboard = clipboard
+        menuBar = MenuBarController(model: model, touchBar: touchBar, clipboard: clipboard)
+        clipboard.onChange = { [weak self] in self?.touchBar.clipboardChanged() }
+        model.clipboardSnapshot = { [weak self] in
+            guard let self else { return nil }
+            return self.clipboard.snapshot(modeShown: self.touchBar.clipboardMode)
+        }
+        model.onDebugClip = { [weak self] msg, conn in self?.handleDebugClip(msg, conn) }
         model.onChange = { [weak self] in
             self?.touchBar.refresh()
             self?.menuBar.refresh()
@@ -55,6 +72,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Only after we own the socket (a refused second instance must not touch the bar).
         touchBar.install()
+        clipboard.start()
+        let hk = GlobalHotKey { [weak self] in self?.touchBar.toggleClipboardMode(via: "hotkey") }
+        let st = hk.register(keyCode: ClipboardController.hotKeyCode, modifiers: ClipboardController.hotKeyModifiers)
+        if st == noErr {
+            hotKey = hk
+            log("clipboard: global hotkey \(ClipboardController.hotKeyDescription) registered")
+        } else {
+            log("clipboard: global hotkey \(ClipboardController.hotKeyDescription) NOT registered (OSStatus \(st); already taken?)")
+        }
 
         pruneTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in
             MainActor.assumeIsolated { model.prune() }
@@ -65,11 +91,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log("ClaudeStatus quitting")
         model.dismissAll()   // waiting hooks get EOF -> no output -> terminal prompt
         server?.stop()
+        clipboard.stop()
+        hotKey?.unregister()
         touchBar?.uninstall()
+    }
+
+    /// --debug only (AppModel gates it). Replies with a status snapshot, then closes.
+    private func handleDebugClip(_ msg: WireMessage, _ conn: Connection) {
+        var ok = true
+        switch msg.behavior {
+        case "show": touchBar.enterClipboardMode(via: "debug-clip")
+        case "hide": touchBar.exitClipboardMode(via: "debug-clip")
+        case "tap", "longpress":
+            ok = touchBar.debugClipboardAction(slot: msg.id ?? "r0", longPress: msg.behavior == "longpress")
+            if !ok { log("debug-clip: no entry in slot \(msg.id ?? "r0")") }
+        case "clear": touchBar.debugClearHistory()
+        case "write":
+            ok = clipboard.debugWrite(text: msg.text, types: msg.types ?? [], imageSize: msg.imageSize)
+            if ok { clipboard.poll() }   // capture now rather than up to 0.5 s later
+        default:
+            ok = false
+            log("debug-clip: unknown behavior \(msg.behavior ?? "nil")")
+        }
+        var snap = model.store.snapshot(debug: model.debug)
+        snap.clipboard = clipboard.snapshot(modeShown: touchBar.clipboardMode)
+        conn.send(WireMessage(kind: .statusReply, id: ok ? "ok" : "error", snapshot: snap))
+        conn.close()
     }
 }
 
 let debug = CommandLine.arguments.contains("--debug")
+let wantsPrivatePasteboard = CommandLine.arguments.contains("--debug-pasteboard")
 try? FileManager.default.createDirectory(atPath: Paths.supportDir, withIntermediateDirectories: true,
                                          attributes: [.posixPermissions: 0o700])
 log.open(path: Paths.logPath)
@@ -87,6 +139,9 @@ for sig in [SIGTERM, SIGINT] {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate = AppDelegate(debug: debug)
+if wantsPrivatePasteboard && !debug {
+    log("--debug-pasteboard ignored: it requires --debug (watching the general pasteboard)")
+}
+let delegate = AppDelegate(debug: debug, privatePasteboard: wantsPrivatePasteboard && debug)
 app.delegate = delegate
 app.run()
