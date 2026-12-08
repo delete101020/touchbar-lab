@@ -1,0 +1,123 @@
+#!/bin/bash
+# fake-event: drive ClaudeStatus by piping synthetic hook JSON into claude-status-hook,
+# exactly as Claude Code would. For manual testing only.
+#
+# Usage: fake-event [options] <command> [args]
+#
+# Options:
+#   --config-dir DIR   profile to simulate (exports CLAUDE_CONFIG_DIR=DIR to the hook and
+#                      puts transcript_path under DIR/projects/). Default: ~/.claude, unset env.
+#   --no-env           with --config-dir: don't export CLAUDE_CONFIG_DIR (tests the
+#                      transcript_path fallback)
+#   --session ID       session_id (default: fake-session-1)
+#   --cwd DIR          cwd (default: /tmp/fake-project)
+#   --transcript PATH  explicit transcript_path
+#   --pid PID          pretend Claude Code pid (for prune tests; default: real ancestor)
+#   --timeout SEC      hook permission timeout (default: hook's own default, 30)
+#
+# Commands:
+#   start | prompt [text] | pre <tool> [command] | post <tool> | notify <type> | stop | end [reason]
+#   permission <tool> <command-or-path>   blocks like a real PermissionRequest hook; prints the
+#                                         hook's stdout and exit code
+#   status                                print the app's state (JSON)
+#   answer allow|deny|dismiss [id]        send debug-answer (only works if app runs with --debug)
+#   bar show|hide                         show/hide the expanded bar (--debug only)
+#   raw '<json>'                          pipe arbitrary JSON into the hook
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+HOOK="${CLAUDE_STATUS_HOOK:-$ROOT/.build/debug/claude-status-hook}"
+SOCK="${CLAUDE_STATUS_SOCKET:-$HOME/Library/Application Support/ClaudeStatus/claude-status.sock}"
+
+CONFIG_DIR=""; EXPORT_ENV=1; SESSION="fake-session-1"; CWD="/tmp/fake-project"
+TRANSCRIPT=""; PID=""; TIMEOUT=""
+while [[ $# -gt 0 && "$1" == --* ]]; do
+  case "$1" in
+    --config-dir) CONFIG_DIR="$2"; shift 2 ;;
+    --no-env) EXPORT_ENV=0; shift ;;
+    --session) SESSION="$2"; shift 2 ;;
+    --cwd) CWD="$2"; shift 2 ;;
+    --transcript) TRANSCRIPT="$2"; shift 2 ;;
+    --pid) PID="$2"; shift 2 ;;
+    --timeout) TIMEOUT="$2"; shift 2 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+CMD="${1:-}"; shift || true
+[[ -z "$CMD" ]] && { sed -n '2,25p' "$0"; exit 2; }
+
+CFG="${CONFIG_DIR:-$HOME/.claude}"
+[[ -z "$TRANSCRIPT" ]] && TRANSCRIPT="$CFG/projects/-fake-project/$SESSION.jsonl"
+
+sock_send() {  # $1 = one JSON line; prints the reply line if any
+  /usr/bin/python3 -I - "$SOCK" "$1" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(3)
+s.connect(sys.argv[1])
+s.sendall(sys.argv[2].encode() + b"\n")
+buf = b""
+try:
+    while b"\n" not in buf:
+        chunk = s.recv(65536)
+        if not chunk: break
+        buf += chunk
+except socket.timeout:
+    pass
+if buf: print(buf.decode().strip())
+PY
+}
+
+case "$CMD" in
+  status) sock_send '{"kind":"status"}' | /usr/bin/python3 -m json.tool; exit 0 ;;
+  answer)
+    B="${1:?allow|deny|dismiss}"; ID="${2:-}"
+    if [[ -n "$ID" ]]; then sock_send "{\"kind\":\"debug-answer\",\"behavior\":\"$B\",\"id\":\"$ID\"}"
+    else sock_send "{\"kind\":\"debug-answer\",\"behavior\":\"$B\"}"; fi
+    exit 0 ;;
+  bar) sock_send "{\"kind\":\"debug-bar\",\"behavior\":\"${1:?show|hide}\"}"; exit 0 ;;
+esac
+
+JSON="$(/usr/bin/python3 -I - "$CMD" "$SESSION" "$CWD" "$TRANSCRIPT" "$@" <<'PY'
+import json, sys
+cmd, session, cwd, transcript, *args = sys.argv[1:]
+base = {"session_id": session, "transcript_path": transcript, "cwd": cwd, "permission_mode": "default"}
+def ev(name, **kw):
+    d = dict(base, hook_event_name=name); d.update(kw); return d
+def tool_input(tool, arg):
+    if tool in ("Bash", "Monitor"): return {"command": arg, "description": "fake"}
+    if tool in ("Edit", "Write", "Read"): return {"file_path": arg}
+    if tool == "WebFetch": return {"url": arg}
+    return {"arg": arg}
+if cmd == "start":   out = ev("SessionStart", source="startup", model="fake-model")
+elif cmd == "prompt": out = ev("UserPromptSubmit", prompt=(args[0] if args else "hello"))
+elif cmd == "pre":   out = ev("PreToolUse", tool_name=args[0], tool_input=tool_input(args[0], args[1] if len(args) > 1 else "ls"), tool_use_id="toolu_fake")
+elif cmd == "post":  out = ev("PostToolUse", tool_name=args[0], tool_input=tool_input(args[0], "ls"), tool_response={"ok": True}, tool_use_id="toolu_fake")
+elif cmd == "notify": out = ev("Notification", notification_type=args[0], message="fake notification")
+elif cmd == "stop":  out = ev("Stop", stop_hook_active=False, last_assistant_message="done", background_tasks=[], session_crons=[])
+elif cmd == "end":   out = ev("SessionEnd", reason=(args[0] if args else "prompt_input_exit"))
+elif cmd == "permission":
+    tool = args[0]; arg = args[1] if len(args) > 1 else "ls"
+    out = ev("PermissionRequest", tool_name=tool, tool_input=tool_input(tool, arg),
+             permission_suggestions=[{"type": "addRules", "rules": [{"toolName": tool, "ruleContent": arg}], "behavior": "allow", "destination": "localSettings"}])
+elif cmd == "raw":   out = json.loads(args[0])
+else:
+    sys.exit("unknown command " + cmd)
+print(json.dumps(out))
+PY
+)"
+
+ENVV=()
+if [[ -n "$CONFIG_DIR" && $EXPORT_ENV -eq 1 ]]; then ENVV+=("CLAUDE_CONFIG_DIR=$CONFIG_DIR"); fi
+[[ -n "$PID" ]] && ENVV+=("CLAUDE_STATUS_SESSION_PID=$PID")
+[[ -n "$TIMEOUT" ]] && ENVV+=("CLAUDE_STATUS_TIMEOUT=$TIMEOUT")
+
+if [[ "$CMD" == "permission" ]]; then
+  set +e
+  OUT="$(printf '%s' "$JSON" | env -u CLAUDE_CONFIG_DIR ${ENVV[@]+"${ENVV[@]}"} "$HOOK")"
+  RC=$?
+  set -e
+  echo "hook exit=$RC stdout=${OUT:-<empty>}"
+else
+  printf '%s' "$JSON" | env -u CLAUDE_CONFIG_DIR ${ENVV[@]+"${ENVV[@]}"} "$HOOK"
+fi

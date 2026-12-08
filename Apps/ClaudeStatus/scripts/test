@@ -1,0 +1,17 @@
+#!/bin/bash
+# Runs the unit tests. With Command Line Tools only (no Xcode), a plain `swift test`
+# builds but silently runs 0 swift-testing tests: SwiftPM's generated runner is compiled
+# without the CLT Testing.framework search path, so `#if canImport(Testing)` is false.
+# These flags fix that (and skip the broken _Testing_Foundation cross-import overlay).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
+cd "$ROOT"
+if [ -d "$FW/Testing.framework" ]; then
+  exec swift test \
+    -Xswiftc -F -Xswiftc "$FW" \
+    -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays \
+    "$@"   # the test target's own linkerSettings add the rpath
+else
+  exec swift test "$@"   # full Xcode toolchain: nothing special needed
+fi

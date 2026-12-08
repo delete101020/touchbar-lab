@@ -1,0 +1,229 @@
+#!/usr/bin/python3 -I
+"""install-hooks / uninstall-hooks: merge ClaudeStatus hook entries into Claude Code
+settings.json files, one profile (config dir) at a time.
+
+  install-hooks   --config-dir DIR [--config-dir DIR ...] | --all   [--dry-run]
+  uninstall-hooks --config-dir DIR [--config-dir DIR ...] | --all   [--dry-run]
+
+  --config-dir DIR    a Claude Code config dir (e.g. ~/.claude, ~/.claude-work); repeatable
+  --all               every ~/.claude and ~/.claude-* dir that contains a settings.json
+  --dry-run           print the unified diff per profile; write nothing
+  --hook-path PATH    absolute path of claude-status-hook (default: the built binary in this
+                      repo, release preferred over debug)
+  --permission-timeout SEC   how long the hook waits for a Touch Bar answer (default 30)
+  --no-permission     don't install the blocking PermissionRequest hook (status only)
+
+With neither --config-dir nor --all, lists the discovered profiles and exits.
+
+Guarantees: existing hooks (e.g. PreToolUse -> `rtk hook claude`) are preserved; only
+entries whose command runs `claude-status-hook` are added/removed; re-running is a no-op;
+before writing, a timestamped backup `settings.json.claude-status-backup-<ts>` is made
+next to the file; the file is replaced atomically.
+"""
+import argparse
+import datetime
+import difflib
+import glob
+import json
+import os
+import sys
+import tempfile
+
+MARKER = "claude-status-hook"
+# Fire-and-forget lifecycle events (the hook returns in a few ms).
+STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
+                 "PostToolUseFailure", "Notification", "Stop", "StopFailure", "SessionEnd"]
+PERMISSION_EVENT = "PermissionRequest"
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", ".."))
+
+
+def default_hook_path():
+    candidates = [os.path.expanduser("~/Applications/ClaudeStatus.app/Contents/MacOS/" + MARKER)]  # scripts/bundle-app
+    candidates += [os.path.join(ROOT, ".build", cfg, MARKER) for cfg in ("release", "debug")]
+    for p in candidates:
+        if os.access(p, os.X_OK):
+            return p
+    return candidates[1]
+
+
+def discover_profiles(home):
+    dirs = [os.path.join(home, ".claude")] + sorted(glob.glob(os.path.join(home, ".claude-*")))
+    return [d for d in dirs if os.path.isdir(d) and os.path.isfile(os.path.join(d, "settings.json"))]
+
+
+def label(config_dir):
+    name = os.path.basename(os.path.normpath(config_dir))
+    if name == ".claude":
+        return "default"
+    if name.startswith(".claude-") and len(name) > 8:
+        return name[8:]
+    return name.lstrip(".") or name
+
+
+def is_ours(handler):
+    return isinstance(handler, dict) and MARKER in str(handler.get("command", "")) + " ".join(map(str, handler.get("args", []) or []))
+
+
+def strip_ours(settings):
+    """Remove our handlers everywhere; drop matcher groups / events we emptied."""
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return settings
+    for event in list(hooks.keys()):
+        groups = hooks[event]
+        if not isinstance(groups, list):
+            continue
+        new_groups = []
+        for g in groups:
+            if not isinstance(g, dict) or not isinstance(g.get("hooks"), list):
+                new_groups.append(g)
+                continue
+            kept = [h for h in g["hooks"] if not is_ours(h)]
+            if len(kept) == len(g["hooks"]):
+                new_groups.append(g)
+            elif kept:
+                g = dict(g)
+                g["hooks"] = kept
+                new_groups.append(g)
+            # else: group held only our handlers -> drop it
+        if new_groups:
+            hooks[event] = new_groups
+        else:
+            del hooks[event]
+    if not hooks:
+        del settings["hooks"]
+    return settings
+
+
+def add_ours(settings, hook_path, perm_timeout, with_permission):
+    hooks = settings.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError('"hooks" is not an object')
+    for event in STATUS_EVENTS:
+        handler = {"type": "command", "command": hook_path, "args": []}  # exec form: no shell, spaces-safe
+        # SessionEnd: leave the default 1.5 s budget alone (a per-hook timeout raises it).
+        if event != "SessionEnd":
+            handler["timeout"] = 5
+        hooks.setdefault(event, []).append({"hooks": [handler]})
+    if with_permission:
+        hooks.setdefault(PERMISSION_EVENT, []).append({"hooks": [{
+            "type": "command",
+            "command": hook_path,
+            "args": ["--timeout", str(perm_timeout)],
+            # Claude Code kills the hook at this limit; keep it above the hook's own wait.
+            "timeout": perm_timeout + 10,
+        }]})
+    return settings
+
+
+def render(obj):
+    return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
+
+
+def process(config_dir, args, uninstall):
+    config_dir = os.path.abspath(os.path.expanduser(config_dir))
+    path = os.path.join(config_dir, "settings.json")
+    tag = f"[{label(config_dir)}] {path}"
+    if not os.path.isdir(config_dir):
+        print(f"{tag}: config dir does not exist, skipping", file=sys.stderr)
+        return 1
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            old_text = f.read()
+        try:
+            settings = json.loads(old_text) if old_text.strip() else {}
+        except json.JSONDecodeError as e:
+            print(f"{tag}: not valid JSON ({e}); refusing to touch it", file=sys.stderr)
+            return 1
+        if not isinstance(settings, dict):
+            print(f"{tag}: top level is not an object; refusing to touch it", file=sys.stderr)
+            return 1
+    else:
+        old_text, settings = "", {}
+
+    new = strip_ours(json.loads(json.dumps(settings)))
+    if not uninstall:
+        try:
+            new = add_ours(new, args.hook_path, args.permission_timeout, not args.no_permission)
+        except ValueError as e:
+            print(f"{tag}: {e}; refusing to touch it", file=sys.stderr)
+            return 1
+
+    if new == settings:
+        print(f"{tag}: already {'clean' if uninstall else 'up to date'}; no changes")
+        return 0
+
+    new_text = render(new)
+    if args.dry_run:
+        print(f"{tag}: would {'remove' if uninstall else 'install'} ClaudeStatus hooks (dry run, nothing written)")
+        sys.stdout.writelines(difflib.unified_diff(
+            old_text.splitlines(keepends=True), new_text.splitlines(keepends=True),
+            fromfile=path, tofile=path + " (new)"))
+        print()
+        return 0
+
+    if os.path.exists(path):
+        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup, n = f"{path}.claude-status-backup-{ts}", 1
+        while os.path.exists(backup):  # never overwrite an earlier backup
+            backup, n = f"{path}.claude-status-backup-{ts}-{n}", n + 1
+        with open(backup, "x", encoding="utf-8") as f:
+            f.write(old_text)
+        os.chmod(backup, os.stat(path).st_mode & 0o777)
+        print(f"{tag}: backup -> {backup}")
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o600
+    fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=".settings.json.")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(new_text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    print(f"{tag}: {'removed' if uninstall else 'installed'} ClaudeStatus hooks")
+    return 0
+
+
+def main():
+    uninstall_default = os.path.basename(sys.argv[0]).startswith("uninstall")
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config-dir", action="append", default=[], metavar="DIR")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--uninstall", action="store_true", default=uninstall_default)
+    p.add_argument("--hook-path", default=None)
+    p.add_argument("--permission-timeout", type=int, default=30)
+    p.add_argument("--no-permission", action="store_true")
+    args = p.parse_args()
+
+    home = os.path.expanduser("~")
+    discovered = discover_profiles(home)
+    if not args.config_dir and not args.all:
+        print("No profile selected. Discovered Claude Code config dirs with a settings.json:")
+        for d in discovered:
+            print(f"  {label(d):<10} {d}")
+        verb = "uninstall-hooks" if args.uninstall else "install-hooks"
+        print(f"\nPass --config-dir <dir> (repeatable) or --all, e.g.:\n  {verb} --all --dry-run")
+        return 2
+
+    if not args.uninstall:
+        args.hook_path = os.path.abspath(os.path.expanduser(args.hook_path or default_hook_path()))
+        if not os.access(args.hook_path, os.X_OK):
+            msg = f"hook binary not found/executable: {args.hook_path} (build it: swift build -c release)"
+            if args.dry_run:
+                print("WARNING: " + msg, file=sys.stderr)
+            else:
+                print("ERROR: " + msg, file=sys.stderr)
+                return 1
+        if not (1 <= args.permission_timeout <= 3000):
+            print("ERROR: --permission-timeout must be 1..3000", file=sys.stderr)
+            return 1
+
+    targets = list(dict.fromkeys(
+        [os.path.abspath(os.path.expanduser(d)) for d in args.config_dir] + (discovered if args.all else [])))
+    rc = 0
+    for d in targets:
+        rc |= process(d, args, args.uninstall)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
