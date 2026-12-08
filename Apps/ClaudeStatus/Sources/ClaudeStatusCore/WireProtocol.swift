@@ -1,5 +1,3 @@
-import ClipboardCore
-import FocusCore
 import Foundation
 
 /// Newline-delimited JSON messages exchanged over the app's Unix domain socket.
@@ -11,16 +9,12 @@ import Foundation
 /// any -> app:   `status`      app replies with one `status-reply` line (read-only).
 /// any -> app:   `debug-answer` honoured ONLY when the app was launched with --debug.
 /// any -> app:   `debug-bar` (show/hide the expanded bar) likewise --debug only.
-/// any -> app:   `debug-clip` clipboard segment test hooks, --debug only:
-///               behavior "show" | "hide" | "tap" | "longpress" (id = slot "r0"/"p0") |
-///               "detail" (id = slot: open its transform row) | "transform" (id = slot,
-///               text = transform id) |
-///               "clear" | "write" (text/types/imageSize; only into a private debug pasteboard).
-/// any -> app:   `debug-focus` focus-sounds test hooks, --debug only:
-///               behavior "show" | "hide" | "play" | "stop" (play needs --debug-silent) |
-///               "sound" (text = white|pink|brown) | "volume" (text = 0...1) |
-///               "timer" (text = minutes, may be fractional, or "off") |
-///               "mic" (text = on|off|real: simulate a meeting / back to Core Audio).
+/// any -> app:   `debug-segment` a test command for one bar segment, --debug only:
+///               segment = segment id ("clipboard", "focus", …), behavior = command name,
+///               id = target (a slot, …), text = free-form argument, args = named arguments.
+///               "show" / "hide" open / close the segment's mode; every other command is
+///               the segment's own (see docs/adding-a-segment.md and each segment's doc).
+///               Replies with one `status-reply` (id "ok" | "error"), then closes.
 public struct WireMessage: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case event
@@ -30,8 +24,7 @@ public struct WireMessage: Codable, Equatable, Sendable {
         case statusReply = "status-reply"
         case debugAnswer = "debug-answer"
         case debugBar = "debug-bar"      // behavior "show" | "hide"; --debug only
-        case debugClip = "debug-clip"    // see above; --debug only
-        case debugFocus = "debug-focus"  // see above; --debug only
+        case debugSegment = "debug-segment"  // see above; --debug only
     }
 
     public var kind: Kind
@@ -50,15 +43,17 @@ public struct WireMessage: Codable, Equatable, Sendable {
     public var behavior: String?
     /// status-reply payload.
     public var snapshot: StatusSnapshot?
-    /// debug-clip "write": fake content for the private debug pasteboard.
+    /// debug-segment: target segment id.
+    public var segment: String?
+    /// debug-segment: free-form argument.
     public var text: String?
-    public var types: [String]?
-    public var imageSize: Int?
+    /// debug-segment: named arguments.
+    public var args: [String: String]?
 
     public init(kind: Kind, id: String? = nil, hook: JSONValue? = nil, configDir: String? = nil,
                 configDirSource: ProfileSource? = nil, envConfigDir: String? = nil, pid: Int32? = nil,
                 behavior: String? = nil, snapshot: StatusSnapshot? = nil,
-                text: String? = nil, types: [String]? = nil, imageSize: Int? = nil) {
+                segment: String? = nil, text: String? = nil, args: [String: String]? = nil) {
         self.kind = kind
         self.id = id
         self.hook = hook
@@ -68,14 +63,13 @@ public struct WireMessage: Codable, Equatable, Sendable {
         self.pid = pid
         self.behavior = behavior
         self.snapshot = snapshot
+        self.segment = segment
         self.text = text
-        self.types = types
-        self.imageSize = imageSize
+        self.args = args
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, id, hook, pid, behavior, snapshot, text, types
-        case imageSize = "image_size"
+        case kind, id, hook, pid, behavior, snapshot, segment, text, args
         case configDir = "config_dir"
         case configDirSource = "config_dir_source"
         case envConfigDir = "env_config_dir"
@@ -116,8 +110,59 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
     public var sessions: [SessionInfo]
     public var permissions: [PermissionInfo]
     public var debug: Bool
-    /// Clipboard segment state (kinds/lengths only; see ClipSnapshot).
-    public var clipboard: ClipSnapshot?
-    /// Focus-sounds segment state.
-    public var focus: FocusSnapshot?
+    /// Each bar segment's slice ("clipboard", "focus", …), keyed by segment id. Encoded as
+    /// top-level keys next to the fields above (so a slice reads `snapshot.clipboard`).
+    public var segments: [String: JSONValue]
+
+    /// Keys of the fields above: segment ids may not use them.
+    public static let reservedKeys: Set<String> = ["aggregate", "sessions", "permissions", "debug"]
+
+    public init(aggregate: AggregateState, sessions: [SessionInfo], permissions: [PermissionInfo], debug: Bool,
+                segments: [String: JSONValue] = [:]) {
+        self.aggregate = aggregate
+        self.sessions = sessions
+        self.permissions = permissions
+        self.debug = debug
+        self.segments = segments
+    }
+
+    /// Stores an encodable slice for `id` (nil when it cannot be encoded).
+    public mutating func setSegment(_ id: String, _ value: any Encodable) {
+        guard !Self.reservedKeys.contains(id),
+              let data = try? JSONEncoder().encode(value),
+              let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+        segments[id] = json
+    }
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(_ s: String) { stringValue = s }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        aggregate = try c.decode(AggregateState.self, forKey: Key("aggregate"))
+        sessions = try c.decode([SessionInfo].self, forKey: Key("sessions"))
+        permissions = try c.decode([PermissionInfo].self, forKey: Key("permissions"))
+        debug = try c.decode(Bool.self, forKey: Key("debug"))
+        var segs: [String: JSONValue] = [:]
+        for k in c.allKeys where !Self.reservedKeys.contains(k.stringValue) {
+            segs[k.stringValue] = try c.decode(JSONValue.self, forKey: k)
+        }
+        segments = segs
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(aggregate, forKey: Key("aggregate"))
+        try c.encode(sessions, forKey: Key("sessions"))
+        try c.encode(permissions, forKey: Key("permissions"))
+        try c.encode(debug, forKey: Key("debug"))
+        for (k, v) in segments where !Self.reservedKeys.contains(k) {
+            try c.encode(v, forKey: Key(k))
+        }
+    }
 }

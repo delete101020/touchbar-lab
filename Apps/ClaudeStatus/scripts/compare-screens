@@ -1,0 +1,140 @@
+#!/usr/bin/python3 -I
+"""compare-screens: compare two screenshot-scenario output directories.
+
+Usage: compare-screens <baseline-dir> <candidate-dir>
+
+For every <name>.png present in either directory: decodes both PNGs (pure Python, no
+dependencies) and reports identical / differing pixel count and the bounding box of the
+differences, outside and inside the masked regions. Masks cover pixels that are not
+deterministic: the focus timer label (wall-clock countdown) and, while the bar is
+collapsed, the frontmost app's own Touch Bar items left of the Control Strip. For every
+<name>.json: compares the status snapshots after dropping volatile fields (audio levels,
+remaining time, random permission ids).
+
+Exit status 0 when every image is identical outside its masks and every snapshot matches.
+"""
+import json, os, struct, sys, zlib
+
+# name prefix -> list of (x0, y0, x1, y1) in image pixels, end-exclusive.
+# The focus status label ("24:58 · silent") counts down. With the bar collapsed, x < 1400
+# belongs to whatever app is frontmost, not to ClaudeStatus.
+APP_AREA = (0, 0, 1400, 60)
+MASKS = {
+    "01-idle-strip": [APP_AREA],
+    "14-strip-focus-indicator": [APP_AREA],
+    "10-focus-mode": [(1670, 0, 2008, 60)],
+    "12-focus-after-permission": [(1670, 0, 2008, 60)],
+}
+VOLATILE = {"remainingSeconds", "currentGain", "generatedRMS", "outputPeak",
+            "id"}   # permission ids are random UUIDs
+
+
+def read_png(path):
+    data = open(path, "rb").read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", path
+    pos, idat, w = 8, b"", None
+    while pos < len(data):
+        n, = struct.unpack(">I", data[pos:pos + 4])
+        typ = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + n]
+        if typ == b"IHDR":
+            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            assert depth == 8 and interlace == 0, "only 8-bit non-interlaced PNGs"
+            bpp = {2: 3, 6: 4, 0: 1, 4: 2}[ctype]
+        elif typ == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    stride = w * bpp
+    rows, prev = [], bytearray(stride)
+    i = 0
+    for _ in range(h):
+        f = raw[i]; line = bytearray(raw[i + 1:i + 1 + stride]); i += 1 + stride
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            b = prev[x]
+            c = prev[x - bpp] if x >= bpp else 0
+            if f == 1: line[x] = (line[x] + a) & 255
+            elif f == 2: line[x] = (line[x] + b) & 255
+            elif f == 3: line[x] = (line[x] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(bytes(line)); prev = line
+    return w, h, bpp, rows
+
+
+def masked(name, x, y):
+    for prefix, rects in MASKS.items():
+        if name.startswith(prefix):
+            for x0, y0, x1, y1 in rects:
+                if x0 <= x < x1 and y0 <= y < y1:
+                    return True
+    return False
+
+
+def compare_png(name, a, b):
+    wa, ha, ba, ra = read_png(a)
+    wb, hb, bb, rb = read_png(b)
+    if (wa, ha, ba) != (wb, hb, bb):
+        return False, f"size differs: {wa}x{ha}x{ba} vs {wb}x{hb}x{bb}"
+    out = [0, None]; ins = [0, None]
+    for y in range(ha):
+        if ra[y] == rb[y]:
+            continue
+        for x in range(wa):
+            if ra[y][x * ba:(x + 1) * ba] != rb[y][x * ba:(x + 1) * ba]:
+                acc = ins if masked(name, x, y) else out
+                acc[0] += 1
+                bx = acc[1]
+                acc[1] = (x, y, x, y) if bx is None else (min(bx[0], x), min(bx[1], y), max(bx[2], x), max(bx[3], y))
+    msg = "identical" if out[0] == 0 else f"DIFFERS: {out[0]} px, bbox {out[1]}"
+    if ins[0]:
+        msg += f" (masked region: {ins[0]} px differ, bbox {ins[1]})"
+    return out[0] == 0, msg
+
+
+def scrub(v):
+    if isinstance(v, dict):
+        return {k: scrub(x) for k, x in v.items() if k not in VOLATILE}
+    if isinstance(v, list):
+        return [scrub(x) for x in v]
+    return v
+
+
+def compare_json(a, b):
+    ja, jb = scrub(json.load(open(a))), scrub(json.load(open(b)))
+    if ja == jb:
+        return True, "identical"
+    diffs = []
+    def walk(p, x, y):
+        if isinstance(x, dict) and isinstance(y, dict):
+            for k in sorted(set(x) | set(y)):
+                walk(f"{p}.{k}", x.get(k, "<missing>"), y.get(k, "<missing>"))
+        elif isinstance(x, list) and isinstance(y, list) and len(x) == len(y):
+            for i, (u, v) in enumerate(zip(x, y)):
+                walk(f"{p}[{i}]", u, v)
+        elif x != y:
+            diffs.append(f"{p}: {json.dumps(x)[:80]} != {json.dumps(y)[:80]}")
+    walk("", ja, jb)
+    return False, "DIFFERS: " + "; ".join(diffs[:8])
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    base, cand = sys.argv[1:]
+    names = sorted({f for d in (base, cand) for f in os.listdir(d) if f.endswith((".png", ".json"))})
+    ok = True
+    for f in names:
+        a, b = os.path.join(base, f), os.path.join(cand, f)
+        if not (os.path.exists(a) and os.path.exists(b)):
+            print(f"{f}: MISSING in {'baseline' if not os.path.exists(a) else 'candidate'}"); ok = False; continue
+        good, msg = compare_png(f[:-4], a, b) if f.endswith(".png") else compare_json(a, b)
+        ok &= good
+        print(f"{f}: {msg}")
+    print("RESULT:", "all identical (outside masks)" if ok else "DIFFERENCES FOUND")
+    sys.exit(0 if ok else 1)
+
+
+main()

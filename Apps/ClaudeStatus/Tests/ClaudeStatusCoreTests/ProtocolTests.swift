@@ -3,6 +3,32 @@ import Testing
 @testable import ClaudeStatusCore
 
 @Suite struct ProtocolTests {
+    @Test func debugSegmentRoundTrip() throws {
+        let msg = WireMessage(kind: .debugSegment, id: "r0", behavior: "write", segment: "clipboard",
+                              text: "x", args: ["types": "public.png", "image_size": "200"])
+        let line = try msg.encodedLine()
+        let s = String(decoding: line, as: UTF8.self)
+        #expect(s.contains(#""kind":"debug-segment""#))
+        #expect(s.contains(#""segment":"clipboard""#))
+        #expect(try WireMessage.decode(line: line.dropLast()) == msg)
+    }
+
+    /// Segment slices are top-level keys of the snapshot (`snapshot.clipboard`, …), and
+    /// cannot replace the store's own fields.
+    @Test func snapshotSegmentsAreFlattened() throws {
+        struct Slice: Encodable { let count: Int; let ratio: Float; let note: String? }
+        var snap = StatusSnapshot(aggregate: .none, sessions: [], permissions: [], debug: true)
+        snap.setSegment("example", Slice(count: 2, ratio: 0.35, note: nil))
+        snap.setSegment("debug", Slice(count: 9, ratio: 0, note: nil))   // reserved: ignored
+        let line = try WireMessage(kind: .statusReply, snapshot: snap).encodedLine()
+        let s = String(decoding: line, as: UTF8.self)
+        #expect(s.contains(#""debug":true"#))
+        #expect(s.contains(#""example":{"count":2,"ratio":0.35}"#))
+        let back = try WireMessage.decode(line: line.dropLast()).snapshot
+        #expect(back == snap)
+        #expect(back?.segments.keys.sorted() == ["example"])
+    }
+
     @Test func wireRoundTrip() throws {
         let hook: JSONValue = .object([
             "hook_event_name": .string("PermissionRequest"),

@@ -60,7 +60,6 @@ let package = Package(
         // Pure logic shared by the app, the hook CLI and the tests (no AppKit).
         .target(
             name: "ClaudeStatusCore",
-            dependencies: ["ClipboardCore", "FocusCore"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatusCore"
         ),
         // Clipboard-history segment logic: history/de-dup/eviction, pins, classification,
@@ -84,6 +83,13 @@ let package = Package(
             name: "claude-status-hook",
             dependencies: ["ClaudeStatusCore"],
             path: "Apps/ClaudeStatus/Sources/claude-status-hook"
+        ),
+        .testTarget(
+            name: "TouchBarKitTests",
+            dependencies: ["TouchBarKit"],
+            path: "Packages/TouchBarKit/Tests/TouchBarKitTests",
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
         ),
         .testTarget(
             name: "ClaudeStatusCoreTests",

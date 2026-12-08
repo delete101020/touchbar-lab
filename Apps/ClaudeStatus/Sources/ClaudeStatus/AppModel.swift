@@ -1,6 +1,4 @@
 import ClaudeStatusCore
-import ClipboardCore
-import FocusCore
 import Darwin
 import Foundation
 
@@ -15,15 +13,11 @@ final class AppModel {
     var onPermissionQueued: ((PermissionRequest) -> Void)?
     /// --debug only: show (true) / hide (false) the expanded bar.
     var onDebugBar: ((Bool) -> Void)?
-    /// --debug only: clipboard segment test hooks (show/hide/tap/longpress/clear/write).
+    /// --debug only: a test command for one bar segment (routed by `msg.segment`).
     /// The handler owns `conn` (replies and closes it).
-    var onDebugClip: ((WireMessage, Connection) -> Void)?
-    /// Clipboard state for the `status` reply (kinds/lengths only).
-    var clipboardSnapshot: (() -> ClipSnapshot?)?
-    /// --debug only: focus-sounds test hooks. The handler owns `conn`.
-    var onDebugFocus: ((WireMessage, Connection) -> Void)?
-    /// Focus-sounds state for the `status` reply.
-    var focusSnapshot: (() -> FocusSnapshot?)?
+    var onDebugSegment: ((WireMessage, Connection) -> Void)?
+    /// Adds every segment's slice to a `status` reply.
+    var addSegmentSnapshots: ((inout StatusSnapshot) -> Void)?
     /// A session finished its turn (Stop hook event).
     var onTurnFinished: (() -> Void)?
 
@@ -45,10 +39,7 @@ final class AppModel {
         case .permission:
             handlePermission(msg, conn: conn)
         case .status:
-            var snap = store.snapshot(debug: debug)
-            snap.clipboard = clipboardSnapshot?()
-            snap.focus = focusSnapshot?()
-            conn.send(WireMessage(kind: .statusReply, snapshot: snap))
+            conn.send(WireMessage(kind: .statusReply, snapshot: statusSnapshot()))
             conn.close()
         case .debugAnswer:
             handleDebugAnswer(msg)
@@ -61,26 +52,26 @@ final class AppModel {
                 log("debug-bar IGNORED: app not launched with --debug")
             }
             conn.close()
-        case .debugClip:
-            if debug, let handler = onDebugClip {
-                log("debug-clip \(msg.behavior ?? "?")\(msg.id.map { " " + $0 } ?? "")")
+        case .debugSegment:
+            let seg = msg.segment ?? "?"
+            if debug, let handler = onDebugSegment {
+                log("debug-segment \(seg) \(msg.behavior ?? "?")\(msg.id.map { " " + $0 } ?? "")")
                 handler(msg, conn)
             } else {
-                log("debug-clip IGNORED: app not launched with --debug")
-                conn.close()
-            }
-        case .debugFocus:
-            if debug, let handler = onDebugFocus {
-                log("debug-focus \(msg.behavior ?? "?")\(msg.text.map { " " + $0 } ?? "")")
-                handler(msg, conn)
-            } else {
-                log("debug-focus IGNORED: app not launched with --debug")
+                log("debug-segment \(seg) IGNORED: app not launched with --debug")
                 conn.close()
             }
         case .decision, .statusReply:
             log("socket: ignoring unexpected '\(msg.kind.rawValue)' from client #\(conn.serial)")
             conn.close()
         }
+    }
+
+    /// Store state plus every segment's slice (what `status` replies with).
+    func statusSnapshot() -> StatusSnapshot {
+        var snap = store.snapshot(debug: debug)
+        addSegmentSnapshots?(&snap)
+        return snap
     }
 
     func connectionClosed(_ conn: Connection) {

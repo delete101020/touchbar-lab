@@ -1,0 +1,126 @@
+#!/bin/bash
+# screenshot-scenario: drive ClaudeStatus through a fixed scenario of FAKE content and save a
+# Touch Bar screenshot (`screencapture -b`) plus a status snapshot for every state, so two
+# builds can be compared pixel for pixel (see compare-screens).
+#
+# Usage: screenshot-scenario <output-dir> [--replace]
+#   --replace   stop a running .build/debug/ClaudeStatus first (otherwise refuse to run)
+#
+# The app is launched as `--debug --debug-silent --debug-pasteboard`: no sound, a private
+# pasteboard, no keystrokes. The debug pins/prefs files are deleted first so every run starts
+# from the same state. Leaves the app stopped; restart your normal instance afterwards.
+#
+# Env: CLAUDE_STATUS_APP  binary to run (default: .build/debug/ClaudeStatus)
+#
+# States (file names in <output-dir>, .png + .json each):
+#   01-idle-strip              nothing running, bar collapsed
+#   02-sessions-3-profiles     sessions bar: default (working), work (waiting), personal (ready)
+#   03-permission              permission bar
+#   04-clipboard-pinned        clipboard list with one pin
+#   05-clipboard-detail        transform row of the timestamp entry
+#   06-clipboard-copied-flash  "Copied — ⌘V to paste" flash
+#   07-sessions-after-flash    bar back on the sessions list
+#   08-clipboard-permission    permission arriving over clipboard mode
+#   09-clipboard-after-permission
+#   10-focus-mode              focus mode playing (silent) with a 25 min timer
+#   11-focus-permission        permission arriving over focus mode
+#   12-focus-after-permission
+#   13-sessions-focus-indicator  playing sign on the sessions bar
+#   14-strip-focus-indicator   playing sign in the Control Strip (bar collapsed)
+# Non-deterministic pixels (the focus timer label; the frontmost app's items while the bar is
+# collapsed) are masked by compare-screens. The flash state has no snapshot (it is racy).
+set -euo pipefail
+
+OUT="${1:?usage: screenshot-scenario <output-dir> [--replace]}"
+REPLACE=0; [[ "${2:-}" == "--replace" ]] && REPLACE=1
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+APP="${CLAUDE_STATUS_APP:-$ROOT/.build/debug/ClaudeStatus}"
+F="$ROOT/Apps/ClaudeStatus/scripts/fake-event"
+SUPPORT="$HOME/Library/Application Support/ClaudeStatus"
+mkdir -p "$OUT"
+
+pause() { /usr/bin/python3 -I -c "import time; time.sleep($1)"; }
+
+if pgrep -f '\.build/debug/ClaudeStatus' >/dev/null; then
+  if [[ $REPLACE -eq 0 ]]; then echo "ClaudeStatus is running; stop it or pass --replace" >&2; exit 1; fi
+  pkill -TERM -f '\.build/debug/ClaudeStatus'
+  while pgrep -f '\.build/debug/ClaudeStatus' >/dev/null; do pause 0.1; done
+fi
+rm -f "$SUPPORT/clipboard-pins-debug.json" "$SUPPORT/focus-prefs-debug.json"
+
+"$APP" --debug --debug-silent --debug-pasteboard > "$OUT/app.log" 2>&1 &
+APP_PID=$!
+trap 'kill -TERM $APP_PID 2>/dev/null || true' EXIT
+until grep -q "global hotkey" "$OUT/app.log" 2>/dev/null && [[ -S "$SUPPORT/claude-status.sock" ]]; do pause 0.1; done
+pause 1
+
+shot() {  # $1 = name; $2 = settle seconds (default 2.5); $3 = "nojson" to skip the snapshot
+  pause "${2:-2.5}"
+  screencapture -x -b "$OUT/$1.png"
+  [[ "${3:-}" == "nojson" ]] || "$F" status > "$OUT/$1.json"
+  echo "captured $1"
+}
+# Sessions keep this script's pid so the 15 s prune doesn't remove them.
+S() { "$F" --pid $$ "$@" > /dev/null; }
+permission_bg() { "$F" --pid $$ --session s-default permission Bash "rm -rf build/fake-output" > "$OUT/permission-$1.out" 2>&1 & }
+answer_deny() { "$F" answer deny > /dev/null; pause 0.5; }
+
+"$F" bar hide > /dev/null
+shot 01-idle-strip
+
+S --session s-default start; S --session s-default prompt "fake prompt"
+S --config-dir "$HOME/.claude-work" --session s-work start
+S --config-dir "$HOME/.claude-work" --session s-work notify idle_prompt
+S --config-dir "$HOME/.claude-personal" --session s-personal start
+"$F" bar show > /dev/null
+shot 02-sessions-3-profiles
+
+permission_bg 03
+shot 03-permission
+answer_deny
+
+# Fake clipboard content (private debug pasteboard only), oldest first.
+for t in "fake snippet to pin" "IMAGE" '{"name":"fake","n":1}' "https://example.com/fake/docs" "#ff8800" "1765200000"; do
+  if [[ "$t" == "IMAGE" ]]; then "$F" clip write --image 200 > /dev/null; else "$F" clip write "$t" > /dev/null; fi
+  pause 0.2
+done
+"$F" clip show > /dev/null
+pause 0.5
+"$F" clip longpress r5 > /dev/null     # pin the snippet
+shot 04-clipboard-pinned
+
+"$F" clip detail r0 > /dev/null        # the timestamp's transform row
+shot 05-clipboard-detail
+
+"$F" clip transform r0 timestamp-utc > /dev/null   # private pasteboard: copy only -> flash
+shot 06-clipboard-copied-flash 0.45 nojson   # the flash ends 1.2 s after the tap
+shot 07-sessions-after-flash
+
+"$F" clip show > /dev/null
+pause 1
+permission_bg 08
+shot 08-clipboard-permission
+answer_deny
+shot 09-clipboard-after-permission
+"$F" clip hide > /dev/null
+
+"$F" focus timer 25 > /dev/null        # starts (silent) playback
+"$F" focus show > /dev/null
+shot 10-focus-mode
+permission_bg 11
+shot 11-focus-permission
+answer_deny
+shot 12-focus-after-permission
+"$F" focus hide > /dev/null
+shot 13-sessions-focus-indicator
+"$F" bar hide > /dev/null
+shot 14-strip-focus-indicator
+
+"$F" focus stop > /dev/null
+for s in s-default; do S --session $s end; done
+S --config-dir "$HOME/.claude-work" --session s-work end
+S --config-dir "$HOME/.claude-personal" --session s-personal end
+kill -TERM $APP_PID; wait $APP_PID 2>/dev/null || true
+trap - EXIT
+rm -f "$SUPPORT/clipboard-pins-debug.json" "$SUPPORT/focus-prefs-debug.json"
+echo "done: $OUT"

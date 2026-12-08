@@ -5,8 +5,11 @@ The reference point is Windows' Win+V clipboard history.
 
 - **Status**: first version written on `feat/clipboard` (2026-12-08); not yet
   tried by hand on the physical bar.
-- **Code**: a segment inside the ClaudeStatus app (`ClipboardController.swift`),
-  with its pure logic in the `ClipboardCore` library target.
+- **Code**: a segment inside the ClaudeStatus app
+  (`Apps/ClaudeStatus/Sources/ClaudeStatus/Segments/Clipboard/`: `ClipboardSegment.swift`
+  for the bar, `ClipboardController.swift` for the pasteboard), with its pure logic in the
+  `ClipboardCore` library target. Debug commands: `fake-event clip …`
+  (= `fake-event segment clipboard …`).
 - **Hotkey**: ⌃⌥⌘V toggles clipboard mode.
 - **Transforms**: "paste as …" variants (decode a JWT, convert a timestamp, format
   JSON, …), written on `feat/clipboard-transforms` (2026-12-08); not yet tried by hand.

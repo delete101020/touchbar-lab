@@ -5,7 +5,7 @@ Personal experiments for the MacBook Pro Touch Bar. One root `Package.swift`
 
 | Path | What |
 |---|---|
-| `Packages/TouchBarKit` | Reusable, app-agnostic helpers for **system-wide** Touch Bar UI: present/minimize/dismiss a system-modal `NSTouchBar`, a Control Strip item, and an `ArmedButton` that ignores taps for a short delay. Wraps the private AppKit/DFRFoundation APIs (the ones MTMR and Pock use) in `TouchBarPrivate`, a small ObjC target that checks each one at runtime. |
+| `Packages/TouchBarKit` | Reusable, app-agnostic helpers for **system-wide** Touch Bar UI: present/minimize/dismiss a system-modal `NSTouchBar`, a Control Strip item, an `ArmedButton` that ignores taps for a short delay, and `BarHost`, which builds one bar out of pluggable segments (see [docs/adding-a-segment.md](docs/adding-a-segment.md)). Wraps the private AppKit/DFRFoundation APIs (the ones MTMR and Pock use) in `TouchBarPrivate`, a small ObjC target that checks each one at runtime. |
 | `Apps/ClaudeStatus` | Shows Claude Code session state on the Touch Bar and lets you answer permission prompts with Allow/Deny. |
 
 ## ClaudeStatus
@@ -64,6 +64,7 @@ $S --config-dir ~/.claude-work --session w1 prompt          # second profile
 $S permission Bash "rm -rf build"  &                        # blocks like the real hook
 $S answer allow|deny|dismiss                                # --debug only
 $S bar show|hide                                            # --debug only
+$S segment <id> <command> [text] [--target T] [--arg k=v]  # any segment's debug command, --debug only
 $S status                                                   # JSON snapshot
 $S stop; $S end
 ```

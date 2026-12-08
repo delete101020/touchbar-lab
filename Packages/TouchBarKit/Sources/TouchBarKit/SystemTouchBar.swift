@@ -15,6 +15,14 @@ public enum SystemTouchBar {
         public let report: String
 
         public var isFullyAvailable: Bool { systemModal && systemTray && controlStripPresence }
+
+        public init(systemModal: Bool, systemTray: Bool, controlStripPresence: Bool, closeBox: Bool, report: String) {
+            self.systemModal = systemModal
+            self.systemTray = systemTray
+            self.controlStripPresence = controlStripPresence
+            self.closeBox = closeBox
+            self.report = report
+        }
         public var description: String { report }
     }
 

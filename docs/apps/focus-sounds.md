@@ -5,8 +5,11 @@ volume and a focus timer. It steps aside for Claude Code and for meetings.
 
 - **Status**: first version written on `feat/focus-sounds` (2026-12-08). Not yet
   heard: every run so far was in silent debug mode.
-- **Code**: a segment inside the ClaudeStatus app (`FocusController.swift`), with
-  its pure logic in the `FocusCore` library target. `TouchSlider` and `DrainBar`
+- **Code**: a segment inside the ClaudeStatus app
+  (`Apps/ClaudeStatus/Sources/ClaudeStatus/Segments/Focus/`: `FocusSegment.swift` for the
+  bar, `FocusController.swift` for audio and policy), with its pure logic in the
+  `FocusCore` library target. Debug commands: `fake-event focus …`
+  (= `fake-event segment focus …`). `TouchSlider` and `DrainBar`
   are in TouchBarKit.
 - **Hotkey**: ⌃⌥⌘N toggles playback.
 
@@ -37,7 +40,7 @@ output volume is 0. Nothing was played on the speakers.
   - Stopped beats everything: a meeting and a permission request never start sound.
   - Timer expiry fades out over exactly 5.0 s, then stops the engine.
   - A timer that expires during a meeting leaves playback stopped after the meeting.
-- `debug-focus` is ignored without `--debug`. Under `--debug` without
+- Focus debug commands (now `debug-segment` messages for segment `focus`) are ignored without `--debug`. Under `--debug` without
   `--debug-silent`, both `play` and a timer that would start playback are refused.
 - Mic detection reads the real Core Audio property. With the MacBook Pro
   microphone as default input it returned "not running".

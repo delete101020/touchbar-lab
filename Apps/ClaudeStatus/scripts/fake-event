@@ -35,6 +35,10 @@
 #   focus sound white|pink|brown | volume <0..1> | timer <minutes|off>
 #   focus mic on|off|real                 simulate a meeting starting/ending; `real` = Core Audio
 #   (each focus command prints the reply's focus section) (--debug only)
+#   segment <id> <command> [text] [--target T] [--arg k=v]...
+#                                         any segment's debug command (show|hide for every
+#                                         segment with a mode); prints the reply's <id>
+#                                         section. `clip` / `focus` are shorthands. (--debug only)
 #   raw '<json>'                          pipe arbitrary JSON into the hook
 set -euo pipefail
 
@@ -57,7 +61,7 @@ while [[ $# -gt 0 && "$1" == --* ]]; do
   esac
 done
 CMD="${1:-}"; shift || true
-[[ -z "$CMD" ]] && { sed -n '2,38p' "$0"; exit 2; }
+[[ -z "$CMD" ]] && { sed -n '2,42p' "$0"; exit 2; }
 
 CFG="${CONFIG_DIR:-$HOME/.claude}"
 [[ -z "$TRANSCRIPT" ]] && TRANSCRIPT="$CFG/projects/-fake-project/$SESSION.jsonl"
@@ -89,40 +93,50 @@ case "$CMD" in
     else sock_send "{\"kind\":\"debug-answer\",\"behavior\":\"$B\"}"; fi
     exit 0 ;;
   bar) sock_send "{\"kind\":\"debug-bar\",\"behavior\":\"${1:?show|hide}\"}"; exit 0 ;;
-  clip)
-    # Build the JSON in python so arbitrary fake text is escaped correctly.
-    MSG="$(/usr/bin/python3 -I - "$@" <<'PY'
+  clip|focus|segment)
+    # All three send one `debug-segment` message (clip/focus are aliases kept for old
+    # scripts). Built in python so arbitrary fake text is escaped correctly.
+    MSG="$(/usr/bin/python3 -I - "$CMD" "$@" <<'PY'
 import json, sys
-args = sys.argv[1:]
-if not args: sys.exit("clip: show|hide|clear|tap <slot>|longpress <slot>|write [text] [--types a,b] [--image N]")
-b, rest = args[0], args[1:]
-m = {"kind": "debug-clip", "behavior": b}
-if b in ("tap", "longpress", "detail"):
-    m["id"] = rest[0] if rest else "r0"
-elif b == "transform":
-    if len(rest) < 2: sys.exit("clip transform <slot> <transform-id>")
-    m["id"], m["text"] = rest[0], rest[1]
-elif b == "write":
-    text = None; i = 0
+cmd, args = sys.argv[1], sys.argv[2:]
+m = {"kind": "debug-segment"}
+if cmd == "clip":
+    if not args: sys.exit("clip: show|hide|clear|tap <slot>|longpress <slot>|detail <slot>|transform <slot> <id>|write [text] [--types a,b] [--image N]")
+    b, rest = args[0], args[1:]
+    m.update(segment="clipboard", behavior=b)
+    if b in ("tap", "longpress", "detail"):
+        m["id"] = rest[0] if rest else "r0"
+    elif b == "transform":
+        if len(rest) < 2: sys.exit("clip transform <slot> <transform-id>")
+        m["id"], m["text"] = rest[0], rest[1]
+    elif b == "write":
+        text = None; extra = {}; i = 0
+        while i < len(rest):
+            if rest[i] == "--types": extra["types"] = ",".join(t for t in rest[i+1].split(",") if t); i += 2
+            elif rest[i] == "--image": extra["image_size"] = str(int(rest[i+1])); i += 2
+            else: text = rest[i]; i += 1
+        if text is not None: m["text"] = text
+        if extra: m["args"] = extra
+elif cmd == "focus":
+    if not args: sys.exit("focus: show|hide|play|stop|sound|volume|timer|mic")
+    m.update(segment="focus", behavior=args[0])
+    if len(args) > 1: m["text"] = args[1]
+else:
+    if len(args) < 2: sys.exit("segment <id> <command> [text] [--target T] [--arg k=v]...")
+    m.update(segment=args[0], behavior=args[1])
+    rest = args[2:]; extra = {}; i = 0
     while i < len(rest):
-        if rest[i] == "--types": m["types"] = [t for t in rest[i+1].split(",") if t]; i += 2
-        elif rest[i] == "--image": m["image_size"] = int(rest[i+1]); i += 2
-        else: text = rest[i]; i += 1
-    if text is not None: m["text"] = text
+        if rest[i] == "--target": m["id"] = rest[i+1]; i += 2
+        elif rest[i] == "--arg":
+            k, _, v = rest[i+1].partition("="); extra[k] = v; i += 2
+        else: m["text"] = rest[i]; i += 1
+    if extra: m["args"] = extra
 print(json.dumps(m))
 PY
 )"
     REPLY="$(sock_send "$MSG")"
     if [[ -z "$REPLY" ]]; then echo "(no reply: app not running with --debug?)"; exit 1; fi
-    /usr/bin/python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); print(r.get("id"), json.dumps((r.get("snapshot") or {}).get("clipboard"), indent=1, ensure_ascii=False))' "$REPLY"
-    exit 0 ;;
-  focus)
-    MSG="$(/usr/bin/python3 -I -c 'import json,sys; a=sys.argv[1:]; m={"kind":"debug-focus","behavior":a[0]}
-if len(a)>1: m["text"]=a[1]
-print(json.dumps(m))' "${1:?show|hide|play|stop|sound|volume|timer|mic}" "${@:2}")"
-    REPLY="$(sock_send "$MSG")"
-    if [[ -z "$REPLY" ]]; then echo "(no reply: app not running with --debug?)"; exit 1; fi
-    /usr/bin/python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); print(r.get("id"), json.dumps((r.get("snapshot") or {}).get("focus"), indent=1))' "$REPLY"
+    /usr/bin/python3 -I -c 'import json,sys; m=json.loads(sys.argv[2]); r=json.loads(sys.argv[1]); print(r.get("id"), json.dumps((r.get("snapshot") or {}).get(m["segment"]), indent=1, ensure_ascii=False))' "$REPLY" "$MSG"
     exit 0 ;;
 esac
 

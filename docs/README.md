@@ -29,9 +29,17 @@ private AppKit / DFRFoundation APIs for system-wide Touch Bar UI and checks each
 one at runtime, so a missing symbol logs a line instead of crashing.
 
 One constraint shapes everything: the Touch Bar shows a single system-wide bar at
-a time. Apps therefore do not compete as separate processes. The direction is one
-host app (currently ClaudeStatus) whose bar is made of segments, with a
-permission prompt always able to take over the whole bar.
+a time. Apps therefore do not compete as separate processes. Instead there is one
+host app, ClaudeStatus, whose bar is made of **segments**. TouchBarKit's `BarHost`
+owns the generic parts: the Control Strip item, presenting and collapsing the bar,
+the mode stack and precedence, flashes, hot keys and debug routing. Each segment
+(clipboard, focus sounds, …) plugs in through the `BarSegment` protocol with a
+launcher, a full-bar mode, a strip sign, a menu section, debug commands and a status
+slice. The pending Claude Code permission request is not a segment: it always takes
+over the whole bar, and segments cannot reach it.
+
+Adding a segment means adding its own folder and one registration line. See
+[Adding a segment](adding-a-segment.md).
 
 ## How to add an app to this catalogue
 
