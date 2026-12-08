@@ -13,7 +13,7 @@ Package Manager with Command Line Tools only.
 | App | Status | Branch | What it does |
 |---|---|---|---|
 | [ClaudeStatus](apps/claude-status.md) | Built, on `master`. Not yet connected to real Claude Code sessions (hooks not installed). | `master` | Claude Code session state on the Touch Bar, with Allow / Deny for permission prompts. |
-| [Clipboard](apps/clipboard.md) | In development. | `feat/clipboard` | Recent clipboard entries and pinned snippets, one tap to paste. |
+| [Clipboard](apps/clipboard.md) | Built, on `master`. Not yet tried by hand on the physical bar. | `master` | Recent clipboard entries and pinned snippets, one tap to paste. |
 
 Status words used here:
 
