@@ -18,6 +18,7 @@ Package Manager with Command Line Tools only.
 | [Window Snapping](apps/window-snapping.md) | In development. Unit-tested geometry; not yet run on a real window or seen on the physical bar. | feature branch | Halves, quarters, maximize, centre, next display and restore for the focused window. |
 | [Quick Notes](apps/quick-notes.md) | In development. Builds, unit tests pass; not yet seen on the physical bar. | feature branch | One line from a floating input into a daily Markdown file; today's last notes on the bar. |
 | [Today](apps/today.md) | In development. Builds, unit tests pass; not yet seen on the physical bar. | feature branch | Up to three (configurable to six) tasks for today: tap to tick, hold to delete; open ones carry over. |
+| [Break Reminders](apps/break-reminders.md) | In development. Unit-tested; not yet seen on the physical bar. | feature worktree | Silent break and water reminders driven by idle time (no input monitoring); held back during permission requests and meetings. |
 
 Status words used here:
 

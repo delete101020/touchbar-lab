@@ -13,6 +13,7 @@ enum SegmentRegistry {
             WindowsSegment.make(env),
             NotesSegment.make(env),
             TodaySegment.make(env),
+            BreaksSegment.make(env),
             ExampleSegment.make(env),
         ]
         return all.compactMap { $0 }
