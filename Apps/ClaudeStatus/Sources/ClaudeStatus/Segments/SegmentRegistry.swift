@@ -10,6 +10,7 @@ enum SegmentRegistry {
         let all: [BarSegment?] = [
             ClipboardSegment.make(env),
             FocusSegment.make(env),
+            WindowsSegment.make(env),
             ExampleSegment.make(env),
         ]
         return all.compactMap { $0 }
