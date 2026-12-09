@@ -15,10 +15,10 @@ Package Manager with Command Line Tools only.
 | [ClaudeStatus](apps/claude-status.md) | Built, on `master`. Not yet connected to real Claude Code sessions (hooks not installed). | `master` | Claude Code session state on the Touch Bar, with Allow / Deny for permission prompts. |
 | [Clipboard](apps/clipboard.md) | Built, on `master`. Not yet tried by hand on the physical bar. | `master` | Recent clipboard entries and pinned snippets, one tap to paste. |
 | [Focus Sounds](apps/focus-sounds.md) | Built, on `master`. Not yet heard (tested in silent mode only). | `master` | Generated white / pink / brown noise with its own volume and a timer; ducks for Claude Code, pauses for meetings. |
-| [Window Snapping](apps/window-snapping.md) | In development. Unit-tested geometry; not yet run on a real window or seen on the physical bar. | feature branch | Halves, quarters, maximize, centre, next display and restore for the focused window. |
-| [Quick Notes](apps/quick-notes.md) | In development. Builds, unit tests pass; not yet seen on the physical bar. | feature branch | One line from a floating input into a daily Markdown file; today's last notes on the bar. |
-| [Today](apps/today.md) | In development. Builds, unit tests pass; not yet seen on the physical bar. | feature branch | Up to three (configurable to six) tasks for today: tap to tick, hold to delete; open ones carry over. |
-| [Break Reminders](apps/break-reminders.md) | In development. Unit-tested; not yet seen on the physical bar. | feature worktree | Silent break and water reminders driven by idle time (no input monitoring); held back during permission requests and meetings. |
+| [Window Snapping](apps/window-snapping.md) | Built, on `master`. Unit-tested geometry; not yet run on a real window or seen on the physical bar. | `master` | Halves, quarters, maximize, centre, next display and restore for the focused window. |
+| [Quick Notes](apps/quick-notes.md) | Built, on `master`. Unit tests pass; not yet seen on the physical bar. | `master` | One line from a floating input into a daily Markdown file; today's last notes on the bar. |
+| [Today](apps/today.md) | Built, on `master`. Unit tests pass; not yet seen on the physical bar. | `master` | Up to three (configurable to six) tasks for today: tap to tick, hold to delete; open ones carry over. |
+| [Break Reminders](apps/break-reminders.md) | Built, on `master`. Unit-tested; not yet seen on the physical bar. | `master` | Silent break and water reminders driven by idle time (no input monitoring); held back during permission requests and meetings. |
 
 Status words used here:
 
