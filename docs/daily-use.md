@@ -68,6 +68,16 @@ JSON has no comments, so the reference is here:
       "dipRatio": 0.3,                 // 0 … 0.9 of your level during the "turn finished" cue
       "meetingResumeDelaySeconds": 4,  // 0 … 120 after the microphone stops
       "timerPresetsMinutes": [25, 50, 90]  // 1 … 6 values, each 1 … 600; whole minutes
+    },
+    "breaks": {
+      "enabled": true,                 // false: no launcher, strip sign, menu, sampling
+      "breakEnabled": true,            // the break reminder
+      "workMinutes": 50,               // 10 … 180 of continuous work before a nudge
+      "breakMinutes": 5,               // 1 … 30: an idle gap / lock / sleep this long is a break
+      "renudgeMinutes": 10,            // 1 … 60 between two nudges of the same kind
+      "waterEnabled": true,            // the water reminder
+      "waterIntervalMinutes": 60,      // 15 … 240 of active time between water nudges
+      "dailyGoal": 8                   // 1 … 20 glasses, shown as n/goal
     }
   }
 }

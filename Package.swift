@@ -82,9 +82,16 @@ let package = Package(
             dependencies: ["BarConfig"],
             path: "Apps/ClaudeStatus/Sources/FocusCore"
         ),
+        // Break / water reminder segment logic: the (time, idle) -> work time / nudges state
+        // machine, settings, today's glass count (Foundation only, no timers or system calls).
+        .target(
+            name: "BreakCore",
+            dependencies: ["BarConfig"],
+            path: "Apps/ClaudeStatus/Sources/BreakCore"
+        ),
         .executableTarget(
             name: "ClaudeStatus",
-            dependencies: ["BarConfig", "ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit"],
+            dependencies: ["BarConfig", "ClaudeStatusCore", "ClipboardCore", "FocusCore", "BreakCore", "TouchBarKit"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatus"
         ),
         .executableTarget(
@@ -124,6 +131,13 @@ let package = Package(
             name: "FocusCoreTests",
             dependencies: ["FocusCore", "BarConfig"],
             path: "Apps/ClaudeStatus/Tests/FocusCoreTests",
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
+        ),
+        .testTarget(
+            name: "BreakCoreTests",
+            dependencies: ["BreakCore", "BarConfig"],
+            path: "Apps/ClaudeStatus/Tests/BreakCoreTests",
             swiftSettings: cltTestingSwiftSettings,
             linkerSettings: cltTestingLinkerSettings
         ),
