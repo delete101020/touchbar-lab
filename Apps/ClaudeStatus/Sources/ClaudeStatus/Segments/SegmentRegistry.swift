@@ -11,6 +11,8 @@ enum SegmentRegistry {
             ClipboardSegment.make(env),
             FocusSegment.make(env),
             WindowsSegment.make(env),
+            NotesSegment.make(env),
+            TodaySegment.make(env),
             ExampleSegment.make(env),
         ]
         return all.compactMap { $0 }

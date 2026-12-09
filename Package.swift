@@ -89,9 +89,16 @@ let package = Package(
             dependencies: ["BarConfig"],
             path: "Apps/ClaudeStatus/Sources/WindowCore"
         ),
+        // Quick-notes and today's-tasks segment logic: note line format, daily file append,
+        // recent-notes parsing, task list + day rollover, persistence, settings (Foundation only).
+        .target(
+            name: "NotesCore",
+            dependencies: ["BarConfig"],
+            path: "Apps/ClaudeStatus/Sources/NotesCore"
+        ),
         .executableTarget(
             name: "ClaudeStatus",
-            dependencies: ["BarConfig", "ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit", "WindowCore"],
+            dependencies: ["BarConfig", "ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit", "WindowCore", "NotesCore"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatus"
         ),
         .executableTarget(
@@ -138,6 +145,13 @@ let package = Package(
             name: "WindowCoreTests",
             dependencies: ["WindowCore", "BarConfig"],
             path: "Apps/ClaudeStatus/Tests/WindowCoreTests",
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
+        ),
+        .testTarget(
+            name: "NotesCoreTests",
+            dependencies: ["NotesCore", "BarConfig"],
+            path: "Apps/ClaudeStatus/Tests/NotesCoreTests",
             swiftSettings: cltTestingSwiftSettings,
             linkerSettings: cltTestingLinkerSettings
         ),

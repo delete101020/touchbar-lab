@@ -16,6 +16,8 @@ Package Manager with Command Line Tools only.
 | [Clipboard](apps/clipboard.md) | Built, on `master`. Not yet tried by hand on the physical bar. | `master` | Recent clipboard entries and pinned snippets, one tap to paste. |
 | [Focus Sounds](apps/focus-sounds.md) | Built, on `master`. Not yet heard (tested in silent mode only). | `master` | Generated white / pink / brown noise with its own volume and a timer; ducks for Claude Code, pauses for meetings. |
 | [Window Snapping](apps/window-snapping.md) | In development. Unit-tested geometry; not yet run on a real window or seen on the physical bar. | feature branch | Halves, quarters, maximize, centre, next display and restore for the focused window. |
+| [Quick Notes](apps/quick-notes.md) | In development. Builds, unit tests pass; not yet seen on the physical bar. | feature branch | One line from a floating input into a daily Markdown file; today's last notes on the bar. |
+| [Today](apps/today.md) | In development. Builds, unit tests pass; not yet seen on the physical bar. | feature branch | Up to three (configurable to six) tasks for today: tap to tick, hold to delete; open ones carry over. |
 
 Status words used here:
 
