@@ -82,9 +82,16 @@ let package = Package(
             dependencies: ["BarConfig"],
             path: "Apps/ClaudeStatus/Sources/FocusCore"
         ),
+        // Window-snapping segment logic: target rects per action, AX <-> Cocoa coordinate
+        // flip, screen choice, gaps, restore history, settings (Foundation/CoreGraphics only).
+        .target(
+            name: "WindowCore",
+            dependencies: ["BarConfig"],
+            path: "Apps/ClaudeStatus/Sources/WindowCore"
+        ),
         .executableTarget(
             name: "ClaudeStatus",
-            dependencies: ["BarConfig", "ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit"],
+            dependencies: ["BarConfig", "ClaudeStatusCore", "ClipboardCore", "FocusCore", "TouchBarKit", "WindowCore"],
             path: "Apps/ClaudeStatus/Sources/ClaudeStatus"
         ),
         .executableTarget(
@@ -124,6 +131,13 @@ let package = Package(
             name: "FocusCoreTests",
             dependencies: ["FocusCore", "BarConfig"],
             path: "Apps/ClaudeStatus/Tests/FocusCoreTests",
+            swiftSettings: cltTestingSwiftSettings,
+            linkerSettings: cltTestingLinkerSettings
+        ),
+        .testTarget(
+            name: "WindowCoreTests",
+            dependencies: ["WindowCore", "BarConfig"],
+            path: "Apps/ClaudeStatus/Tests/WindowCoreTests",
             swiftSettings: cltTestingSwiftSettings,
             linkerSettings: cltTestingLinkerSettings
         ),
